@@ -47,7 +47,7 @@ By default the plugin only switches agent types. To let the difficulty rating ch
 
 ### Picking the right agent
 
-The judge switches agents when another one clearly fits the task better. If the requested agent lists its tools, a replacement must offer all of them. For a read-only request, the replacement must also be read-only and unable to start subagents. These rules also apply when OMP uses the default agent. Set `routeAgent` to `false` to turn off agent switching.
+The judge looks at the task and the agents available in your session, and switches agents when another one clearly fits the task better. If the requested agent lists its tools, a replacement must offer all of them. For a read-only request, the replacement must also be read-only and unable to start subagents. These rules also apply when OMP uses the default agent. Set `routeAgent` to `false` to turn off agent switching.
 
 The following tasks run with their requested agent, model and thinking level.
 
