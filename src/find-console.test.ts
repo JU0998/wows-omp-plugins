@@ -689,6 +689,8 @@ describe("headless ranked digest", () => {
     expect(text).toContain("nothing was judged");
     expect(text).toContain("not evidence of absence");
     expect(text).not.toContain("No hits.");
-    expect(rankedDigest(report({ hits: [], coverage: "complete" }))).toContain("No hits.");
+    const complete = report({ hits: [], coverage: "complete" });
+    complete.stats.filesVerified = complete.stats.listed;
+    expect(rankedDigest(complete)).toContain("No hits.");
   });
 });

@@ -95,6 +95,13 @@ export function runStats(report: FindToolDetails): string {
   return `${countLabel(report.hits.length, "hit")} · ${formatDuration(report.elapsedMs)} wall · ${stats.judged}/${countLabel(stats.listed, "name")} judged · ${countLabel(stats.filesRead, "file")} read · ${countLabel(stats.requests, "request")}${stats.unanswered ? ` · ${countLabel(stats.unanswered, "unanswered question")}` : ""}`;
 }
 
+export function emptyResult(report: FindToolDetails | ConsoleReport, lead: string): string {
+  const { filesVerified, listed } = report.stats;
+  return filesVerified < listed
+    ? `${lead}, not exhaustive: passages were verified in ${filesVerified} of ${listed} eligible files; the others may still match.`
+    : `${lead}.`;
+}
+
 export function rankedDigest(report: FindToolDetails | ConsoleReport): string {
   const original = "originalQuery" in report ? report.originalQuery : undefined;
   const heading = `Find: ${JSON.stringify(original ?? report.query)} in ${report.scopePath ?? "."} · threshold ${report.threshold.toFixed(2)}`;
@@ -118,7 +125,7 @@ export function rankedDigest(report: FindToolDetails | ConsoleReport): string {
     "within" in report && report.within ? `within ${countLabel(report.within.files, "file")} of: ${report.within.query}` : undefined,
     warning,
     ...body,
-    !report.hits.length && report.coverage !== "unavailable" ? "No hits." : undefined,
+    !report.hits.length && report.coverage !== "unavailable" ? emptyResult(report, "No hits") : undefined,
     ...literalBody,
     reportStats(report),
     ...report.stats.failures,

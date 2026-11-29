@@ -6,7 +6,7 @@ import type { TspSpan, TspText } from "@oh-my-pi/pi-wire";
 
 import type { ConsoleAction, FindResultsController } from "#src/controller.ts";
 import type { PreviewSource } from "#src/preview.ts";
-import { bestRanges, countLabel, LITERAL_GROUP, scoreGauge } from "#src/results.ts";
+import { bestRanges, countLabel, emptyResult, LITERAL_GROUP, scoreGauge } from "#src/results.ts";
 import { h, span } from "#src/tsp.ts";
 import {
   anchorTop,
@@ -405,7 +405,7 @@ export class FindConsole {
   #split(width: number, rows: number, native: boolean): UiNode {
     const sidebarWidth = Math.max(30, Math.min(52, Math.floor(width * 0.36)));
     const previewWidth = Math.max(10, width - sidebarWidth - 2);
-    const sidebar = this.#lists(native ? undefined : rows, true);
+    const sidebar = this.#lists(sidebarWidth, native ? undefined : rows, true);
     const preview = this.#preview(previewWidth, native ? undefined : rows);
     return h(
       "row",
@@ -442,7 +442,7 @@ export class FindConsole {
       listRows = rows;
       previewRows = 0;
     }
-    const list = this.#lists(listRows, previewRows === 0 && listRows >= 5);
+    const list = this.#lists(width, listRows, previewRows === 0 && listRows >= 5);
     const preview = previewRows ? this.#preview(width, previewRows) : undefined;
     return h(
       "col",
@@ -458,7 +458,7 @@ export class FindConsole {
    * `ranges`, the selected hit's refined ranges. In a terminal each list shows a window of `rows` that
    * follows the selection; natively each list scrolls.
    */
-  #lists(rows: number | undefined, ranges: boolean): Part {
+  #lists(width: number, rows: number | undefined, ranges: boolean): Part {
     const c = this.controller;
     const { report } = c;
     const ranked = report.hits.length;
@@ -528,8 +528,10 @@ export class FindConsole {
       );
       used += 1 + list.rows;
     } else {
-      nodes.push(h("text", { key: "no-hits", spans: [span("No ranked hits.", "muted")], truncate: "end", lines: 1 }));
-      used += 1;
+      const text = report.coverage === "unavailable" ? "No ranked hits." : emptyResult(report, "No ranked hits");
+      const lines = wrappedRows(text, width, rows === undefined ? 3 : Math.max(1, Math.min(3, rows - used - (literal ? 2 : 0))));
+      nodes.push(h("text", { key: "no-hits", spans: [span(text, "muted")], wrap: "word", lines }));
+      used += lines;
     }
     if (literal) {
       const list = this.#list(

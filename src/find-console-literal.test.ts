@@ -304,3 +304,61 @@ describe("literal keyword fallback when every judge request failed", () => {
     expect(actions).toEqual(["insert", "open"]);
   });
 });
+
+describe("zero ranked hits", () => {
+  function zeroHits(filesVerified: number): ConsoleReport {
+    const report = literalReport();
+    report.coverage = "complete";
+    report.lexicalFallback = [];
+    report.stats.failures = [];
+    Object.assign(report.stats, { listed: 20, judged: 20, failed: 0, filesVerified });
+    return report;
+  }
+  const partial = "not exhaustive: passages were verified in 3 of 20 eligible files; the others may still match";
+
+  async function views(report: ConsoleReport): Promise<{ frame: string; texts: string[] }> {
+    const root = createRoot(() => new FindConsole(new FindResultsController(report, reader, true), screen).view());
+    const term = createTestTerminal(() => ({ layer: root }), { columns: 160, rows: 36 });
+    let frame: string;
+    try {
+      await Promise.resolve();
+      term.render();
+      frame = term.screen().join("\n");
+    } finally {
+      term.dispose();
+    }
+    setNativeRenderingForTest(true);
+    let sheet: UiNode;
+    try {
+      sheet = createRoot(() => new FindConsole(new FindResultsController(report, reader, true), screen).view());
+    } finally {
+      setNativeRenderingForTest(false);
+    }
+    await Promise.resolve();
+    const texts = described(sheet)
+      .filter((node) => node.key === "no-hits")
+      .map((node) => JSON.stringify(node.p));
+    return { frame, texts };
+  }
+
+  test("files left unverified make the empty result a not-exhaustive notice with both counts", async () => {
+    const report = zeroHits(3);
+    const digest = rankedDigest(report);
+    expect(digest).toContain(`No hits, ${partial}.`);
+    expect(digest).not.toContain("No hits.");
+    const { frame, texts } = await views(report);
+    expect(frame.replace("No hit selected.", "").replace(/\s+/g, " ")).toContain(`No ranked hits, ${partial}.`);
+    expect(texts.join("\n")).toContain(`No ranked hits, ${partial}.`);
+  });
+
+  test("every eligible file verified keeps the plain empty result", async () => {
+    const report = zeroHits(20);
+    const digest = rankedDigest(report);
+    expect(digest).toContain("No hits.");
+    expect(digest).not.toContain("not exhaustive");
+    const { frame, texts } = await views(report);
+    expect(frame).toContain("No ranked hits.");
+    expect(frame).not.toContain("not exhaustive");
+    expect(texts.join("\n")).toContain("No ranked hits.");
+  });
+});
