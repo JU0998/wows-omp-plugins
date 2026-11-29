@@ -6,6 +6,7 @@ import { scheduler } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import type { AgentSession, ExtensionRunner } from "@oh-my-pi/pi-coding-agent";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 
 import { dirState, loadInitialized, today } from "../plugins/adr/src/documents.ts";
 import { createMany, initialize, type WriteResult } from "../plugins/adr/src/operations.ts";
@@ -75,7 +76,10 @@ interface Harness {
   getAllTools: () => Array<{ name: string; sourceInfo?: { source: string; path: string } }>;
 }
 
-async function createHarness(root: string, options: { sub?: boolean; entry?: string; todo?: boolean } = {}): Promise<Harness> {
+async function createHarness(
+  root: string,
+  options: { sub?: boolean; entry?: string; todo?: boolean; privateMountedSearch?: boolean } = {},
+): Promise<Harness> {
   // These imports intentionally exercise the loader boundary after the child's isolated HOME is set.
   const { createAgentSession, initTheme, SessionManager } = await import("@oh-my-pi/pi-coding-agent");
   const { Settings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
@@ -87,8 +91,14 @@ async function createHarness(root: string, options: { sub?: boolean; entry?: str
     cwd: root,
     agentDir: join(root, "agent"),
     sessionManager: SessionManager.create(root, join(root, "sessions")),
-    settings: Settings.isolated({ "tools.approvalMode": "yolo", "autolearn.enabled": false, "edit.mode": "hashline" }),
-    toolNames: ["read", "write", "edit", "bash", ...(options.todo ? ["todo"] : [])],
+    settings: Settings.isolated({
+      "tools.approvalMode": "yolo",
+      "autolearn.enabled": false,
+      "edit.mode": "hashline",
+      ...(options.privateMountedSearch ? { "tools.commands": true, "astGrep.enabled": true } : {}),
+    }),
+    toolNames: ["read", "write", "edit", "bash", ...(options.todo ? ["todo"] : []), ...(options.privateMountedSearch ? ["ast_grep"] : [])],
+    ...(options.privateMountedSearch ? { agentRegistry: new AgentRegistry(), mountedToolNames: ["ast_grep"] } : {}),
     additionalExtensionPaths: [entry],
     disableExtensionDiscovery: true,
     enableMCP: false,
@@ -192,6 +202,7 @@ function request(h: Harness, payload: Record<string, unknown>): { toolSourcePath
 const BASH_DIRECTORY_CASES = {
   "bash-stale-cwd": "bash ignores a stale cwd when protecting a relative target",
   "bash-leading-cd": "bash protects a relative target under a leading cd directory",
+  "bash-leading-cd-newline": "bash protects a relative target when a leading cd ends at a newline",
   "bash-session-cwd": "bash still protects a session-relative target after a leading cd",
   "bash-virtual-cd": "bash checks host targets from the session directory after a virtual cd",
   "bash-unmounted-tool": "bash checks mutations through a name that is only a top-level tool",
@@ -201,6 +212,8 @@ const CASES: Record<string, string> = {
   handshake: "the service answers only its own session through a symlinked install and exposes a working v1 api",
   interception: "an initialized repository blocks native docs/adr mutations and allows other files",
   ...BASH_DIRECTORY_CASES,
+  "bash-nondirectory-cd": "bash allows an unrelated write after cd to a regular file fails",
+  "bash-private-mounted-search": "bash allows an actually mounted read-only search in a private SDK registry",
   "interception-legacy": "a legacy roadmap ADR index protects docs/adr and the tools read it",
   uninitialized: "an uninitialized repository injects nothing, allows docs/adr writes and refuses tools and unmanaged init",
   tools: "tools list, detail, manage and check ADRs, inject a bounded summary and publish the sidecar",
@@ -226,7 +239,12 @@ async function acceptance(name: string, root: string): Promise<void> {
     await initialize(root, "main");
     await createMany(root, "main", [{ ...decision, title: "Pending choice" }]);
   }
-  const h = await createHarness(root, { sub: name === "subagent", entry, todo: name === "bash-unmounted-tool" });
+  const h = await createHarness(root, {
+    sub: name === "subagent",
+    entry,
+    todo: name === "bash-unmounted-tool",
+    privateMountedSearch: name === "bash-private-mounted-search",
+  });
   try {
     const sessionId = h.session.sessionManager.getSessionId();
     if (name === "handshake") {
@@ -376,18 +394,18 @@ async function acceptance(name: string, root: string): Promise<void> {
       await writeFile(join(root, "docs/adr/README.md"), "---\nformat: 99\nadr: { format: 99 }\n---\n");
       await assert.rejects(write.execute("invalid-marker", { path: "docs/adr/x.md", content: "bad" }), /could not validate/);
     } else if (Object.hasOwn(BASH_DIRECTORY_CASES, name)) {
-      await initialize(root, "main");
       const target = "docs/adr/README.md";
-      const input =
-        name === "bash-stale-cwd"
-          ? { cwd: dirname(root), command: `echo marker > ${target}` }
-          : name === "bash-leading-cd"
-            ? { command: "cd 'docs' && echo marker > adr/README.md" }
-            : name === "bash-session-cwd"
-              ? { command: `cd docs; echo marker > ${target}` }
-              : name === "bash-virtual-cd"
-                ? { command: `cd local:// && echo marker > ${target}` }
-                : { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` };
+      await initialize(root, "main");
+      const inputs: Record<string, Record<string, unknown>> = {
+        "bash-stale-cwd": { cwd: dirname(root), command: `echo marker > ${target}` },
+        "bash-leading-cd": { command: "cd 'docs' && echo marker > adr/README.md" },
+        "bash-leading-cd-newline": { command: "\n \tcd 'docs'\necho marker > adr/README.md" },
+        "bash-session-cwd": { command: `cd docs; echo marker > ${target}` },
+        "bash-virtual-cd": { command: `cd local:// && echo marker > ${target}` },
+        "bash-unmounted-tool": { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` },
+      };
+      const input = inputs[name];
+      assert(input);
       const result = await h.runner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: name, input });
       assert.equal(result?.block, true);
       assert.match(result.reason ?? "", /adr_manage/);
@@ -402,6 +420,24 @@ async function acceptance(name: string, root: string): Promise<void> {
           undefined,
         );
       }
+    } else if (name === "bash-nondirectory-cd") {
+      await writeFile(join(root, "regular-file"), "x");
+      const bash = h.session.getToolByName("bash");
+      assert(bash);
+      for (const [label, separator] of [
+        ["semicolon", "; "],
+        ["newline", "\n"],
+      ]) {
+        await bash.execute(`bash-${label}`, { command: `cd regular-file${separator}echo allowed > ${label}.md` });
+        assert.equal(await readFile(join(root, `${label}.md`), "utf8"), "allowed\n");
+      }
+    } else if (name === "bash-private-mounted-search") {
+      await initialize(root, "main");
+      await writeFile(join(root, "docs/adr/guard.ts"), "const rm = 1;\n");
+      const bash = h.session.getToolByName("bash");
+      assert(bash);
+      const searched = await bash.execute("bash-private-search", { command: "ast_grep rm --path docs/adr" });
+      assert.match(JSON.stringify(searched.content), /guard\.ts/);
     } else if (name === "interception-legacy") {
       await mkdir(join(root, "docs/adr"), { recursive: true });
       await writeFile(join(root, "docs/adr/README.md"), LEGACY_INDEX.replace(/\| ADR-0002 [^\n]*\n/, ""));

@@ -1,4 +1,5 @@
 import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { magicEditPaths } from "@oh-my-pi/pi-coding-agent/edit/magic";
@@ -79,6 +80,18 @@ function bashTargets(command: string, toolNames?: ReadonlySet<string>): string[]
   return paths;
 }
 
+function leadingCd(command: string): { path: string; separator: "&&" | ";" } | null {
+  const trimmed = command.trimStart();
+  const parsed = extractLeadingCdTarget(trimmed);
+  if (parsed) return parsed;
+  const newline = trimmed.indexOf("\n");
+  if (newline < 0) return null;
+  const firstLine = trimmed.slice(0, newline);
+  if (/^cd[ \t]+#/.test(firstLine)) return null;
+  const cd = extractLeadingCdTarget(`${firstLine};`);
+  return cd?.rest === "" ? cd : null;
+}
+
 async function managedTargets(
   toolName: string,
   input: Record<string, unknown>,
@@ -126,8 +139,11 @@ async function managedTargets(
   let cdCwd: string | undefined;
   if (toolName === "bash" && typeof input.command === "string") {
     paths.push(...bashTargets(input.command, toolNames));
-    const cd = paths.length ? extractLeadingCdTarget(input.command) : null;
-    if (cd && !InternalUrlRouter.instance().canHandle(cd.path)) cdCwd = resolveShellDirectory(cd.path, cwd);
+    const cd = paths.length ? leadingCd(input.command) : null;
+    if (cd && !InternalUrlRouter.instance().canHandle(cd.path)) {
+      const directory = resolveShellDirectory(cd.path, cwd);
+      if (cd.separator === "&&" || (await stat(directory).catch(() => undefined))?.isDirectory()) cdCwd = directory;
+    }
   }
   const projectPath = (path: string, base: string): string => {
     const absolute = resolveToCwd(path, base);

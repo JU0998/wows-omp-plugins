@@ -146,7 +146,9 @@ Once `docs/adr/` is managed, a tool-call hook blocks native mutations of `docs/a
 | `lsp` | File-named `rename`, applied `code_actions` and `rename_file` (both names). |
 | `bash` | Best-effort static detection of redirections, `tee`, `mv`, `cp`, `rm`, in-place `sed` and `truncate`. |
 
-For Bash, the guard checks relative paths from the session directory and from any leading literal `cd` directory. When the leading `cd` names an internal URL, the guard uses only the session directory for host paths. It ignores `cd` later in the command. Arguments to tools mounted as Bash commands are handled by those tools' own checks. Shell redirections are still checked by the Bash guard.
+The Bash guard checks relative paths from the session directory. A leading literal `cd` adds a second base. When `;` or a newline follows the `cd`, the second base must be an existing directory. A leading `cd` to an internal URL leaves the session directory as the only base for host paths. The guard ignores later `cd` commands.
+
+The Bash guard checks shell redirections and leaves mounted command arguments to the tools' own checks. If it cannot locate the live session to read its Bash mounts, it uses the enabled tool names accepted by the host as shell command names.
 
 Repositories without a marker are unaffected. A malformed marker, or a path-resolution or file-identity error, refuses the call. The hook does not intercept `eval`, editors launched from bash or other programs that write files; shell variables and indirect writes can evade it.
 
