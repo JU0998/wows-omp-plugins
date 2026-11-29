@@ -458,6 +458,7 @@ const BASH_DIRECTORY_CASES = {
   "interception-bash-session-cwd": "bash still protects a session-relative target after a leading cd",
   "interception-bash-virtual-cd": "bash checks host targets from the session directory after a virtual cd",
   "interception-bash-unmounted-tool": "bash checks mutations through a name that is only a top-level tool",
+  "interception-bash-private-unmounted-tool": "bash checks mutations through a top-level tool name in a private SDK registry",
 };
 
 const CASES: Record<string, string> = {
@@ -601,8 +602,8 @@ async function acceptance(name: string, root: string): Promise<void> {
     adr: name !== "adr-absent" && name !== "upgrade-auto-no-adr",
     lsp: name === "interception-lsp-rename",
     mountedAst: name === "interception-bash" || name === "interception-bash-private-mounted-search",
-    privateRegistry: name === "interception-bash-private-mounted-search",
-    todo: name === "interception-bash-unmounted-tool",
+    privateRegistry: name === "interception-bash-private-mounted-search" || name === "interception-bash-private-unmounted-tool",
+    todo: name === "interception-bash-unmounted-tool" || name === "interception-bash-private-unmounted-tool",
     editMode:
       EDIT_MODES.find((mode) => name === `interception-mode-${mode}`) ??
       (name === "interception-magic"
@@ -833,12 +834,23 @@ async function acceptance(name: string, root: string): Promise<void> {
           "interception-bash-session-cwd": { command: `cd docs; echo marker > ${target}` },
           "interception-bash-virtual-cd": { command: `cd local:// && echo marker > ${target}` },
           "interception-bash-unmounted-tool": { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` },
+          "interception-bash-private-unmounted-tool": { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` },
         };
         const input = inputs[name];
         assert(input);
         const result = await h.runner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: name, input });
         assert.equal(result?.block, true);
         assert.match(result.reason ?? "", /roadmap_stage/);
+        if (name === "interception-bash-leading-cd-newline") {
+          await symlink(join(root, "docs"), join(root, "docs # archive"));
+          await symlink(join(root, "docs"), join(root, "docs#archive"));
+          for (const directory of ["docs", "'docs # archive'", "docs#archive"]) {
+            const command = `cd ${directory} # enter docs\necho marker > roadmap/README.md`;
+            const result = await h.runner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: name, input: { command } });
+            assert.equal(result?.block, true, command);
+            assert.match(result.reason ?? "", /roadmap_stage/);
+          }
+        }
         if (name === "interception-bash-virtual-cd") {
           assert.equal(
             await h.runner.emitToolCall({

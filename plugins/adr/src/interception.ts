@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { magicEditPaths } from "@oh-my-pi/pi-coding-agent/edit/magic";
 import { InternalUrlRouter } from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { resolveShellDirectory } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
-import { extractLeadingCdTarget } from "@oh-my-pi/pi-coding-agent/tools/shell-tokenize";
+import { extractLeadingCdTarget, lexShellCommand } from "@oh-my-pi/pi-coding-agent/tools/shell-tokenize";
 
 import { ADR_DIR, dirState } from "#src/documents.ts";
 import { discoverRepo, type GitRepo } from "#src/git.ts";
@@ -82,12 +82,22 @@ function bashTargets(command: string, toolNames?: ReadonlySet<string>): string[]
 
 function leadingCd(command: string): { path: string; separator: "&&" | ";" } | null {
   const trimmed = command.trimStart();
+  if (!/^cd[ \t]+[^# \t]/.test(trimmed)) return null;
   const parsed = extractLeadingCdTarget(trimmed);
   if (parsed) return parsed;
   const newline = trimmed.indexOf("\n");
   if (newline < 0) return null;
-  const firstLine = trimmed.slice(0, newline);
-  if (/^cd[ \t]+#/.test(firstLine)) return null;
+  let firstLine = trimmed.slice(0, newline);
+  if (firstLine.includes("#")) {
+    let offset = 0;
+    for (const token of lexShellCommand(firstLine)) {
+      if (token.kind === "word" && token.raw.startsWith("#")) {
+        firstLine = firstLine.slice(0, offset);
+        break;
+      }
+      offset += token.raw.length;
+    }
+  }
   const cd = extractLeadingCdTarget(`${firstLine};`);
   return cd?.rest === "" ? cd : null;
 }

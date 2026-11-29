@@ -78,7 +78,7 @@ interface Harness {
 
 async function createHarness(
   root: string,
-  options: { sub?: boolean; entry?: string; todo?: boolean; privateMountedSearch?: boolean } = {},
+  options: { sub?: boolean; entry?: string; todo?: boolean; privateMountedSearch?: boolean; privateRegistry?: boolean } = {},
 ): Promise<Harness> {
   // These imports intentionally exercise the loader boundary after the child's isolated HOME is set.
   const { createAgentSession, initTheme, SessionManager } = await import("@oh-my-pi/pi-coding-agent");
@@ -98,7 +98,8 @@ async function createHarness(
       ...(options.privateMountedSearch ? { "tools.commands": true, "astGrep.enabled": true } : {}),
     }),
     toolNames: ["read", "write", "edit", "bash", ...(options.todo ? ["todo"] : []), ...(options.privateMountedSearch ? ["ast_grep"] : [])],
-    ...(options.privateMountedSearch ? { agentRegistry: new AgentRegistry(), mountedToolNames: ["ast_grep"] } : {}),
+    ...(options.privateMountedSearch ? { mountedToolNames: ["ast_grep"] } : {}),
+    ...(options.privateRegistry ? { agentRegistry: new AgentRegistry() } : {}),
     additionalExtensionPaths: [entry],
     disableExtensionDiscovery: true,
     enableMCP: false,
@@ -206,6 +207,7 @@ const BASH_DIRECTORY_CASES = {
   "bash-session-cwd": "bash still protects a session-relative target after a leading cd",
   "bash-virtual-cd": "bash checks host targets from the session directory after a virtual cd",
   "bash-unmounted-tool": "bash checks mutations through a name that is only a top-level tool",
+  "bash-private-unmounted-tool": "bash checks mutations through a top-level tool name in a private SDK registry",
 };
 
 const CASES: Record<string, string> = {
@@ -242,8 +244,9 @@ async function acceptance(name: string, root: string): Promise<void> {
   const h = await createHarness(root, {
     sub: name === "subagent",
     entry,
-    todo: name === "bash-unmounted-tool",
+    todo: name === "bash-unmounted-tool" || name === "bash-private-unmounted-tool",
     privateMountedSearch: name === "bash-private-mounted-search",
+    privateRegistry: name === "bash-private-mounted-search" || name === "bash-private-unmounted-tool",
   });
   try {
     const sessionId = h.session.sessionManager.getSessionId();
@@ -403,12 +406,23 @@ async function acceptance(name: string, root: string): Promise<void> {
         "bash-session-cwd": { command: `cd docs; echo marker > ${target}` },
         "bash-virtual-cd": { command: `cd local:// && echo marker > ${target}` },
         "bash-unmounted-tool": { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` },
+        "bash-private-unmounted-tool": { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` },
       };
       const input = inputs[name];
       assert(input);
       const result = await h.runner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: name, input });
       assert.equal(result?.block, true);
       assert.match(result.reason ?? "", /adr_manage/);
+      if (name === "bash-leading-cd-newline") {
+        await symlink(join(root, "docs"), join(root, "docs # archive"));
+        await symlink(join(root, "docs"), join(root, "docs#archive"));
+        for (const directory of ["docs", "'docs # archive'", "docs#archive"]) {
+          const command = `cd ${directory} # enter docs\necho marker > adr/README.md`;
+          const result = await h.runner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: name, input: { command } });
+          assert.equal(result?.block, true, command);
+          assert.match(result.reason ?? "", /adr_manage/);
+        }
+      }
       if (name === "bash-virtual-cd") {
         assert.equal(
           await h.runner.emitToolCall({

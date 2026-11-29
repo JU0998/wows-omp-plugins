@@ -2,7 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { magicEditSchema } from "@oh-my-pi/pi-coding-agent/edit/schemas";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
-import { isToolCommandName } from "@oh-my-pi/pi-coding-agent/tools/tool-commands";
+import { defaultLoadModeForToolName } from "@oh-my-pi/pi-coding-agent/tools/essential-tools";
+import { isMountableAsToolCommand } from "@oh-my-pi/pi-coding-agent/tools/tool-commands";
 
 import { registerMessageTitles } from "#src/cards.ts";
 import { registerCommands } from "#src/commands.ts";
@@ -91,7 +92,7 @@ export default function adr(pi: ExtensionAPI): void {
         toolNames = new Set(
           session && session.sessionManager === ctx.sessionManager && isLocalAgentSession(session)
             ? session.getMountedToolCommandNames()
-            : pi.getActiveTools().filter(isToolCommandName),
+            : pi.getActiveTools().filter((name) => isMountableAsToolCommand({ name, loadMode: defaultLoadModeForToolName(name) })),
         );
       }
       const reason = await interceptionReason(event.toolName, { ...event.input }, ctx.cwd, magic, toolNames);

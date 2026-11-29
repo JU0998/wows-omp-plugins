@@ -148,7 +148,7 @@ Once `docs/adr/` is managed, a tool-call hook blocks native mutations of `docs/a
 
 The Bash guard checks relative paths from the session directory. A leading literal `cd` adds a second base. When `;` or a newline follows the `cd`, the second base must be an existing directory. A leading `cd` to an internal URL leaves the session directory as the only base for host paths. The guard ignores later `cd` commands.
 
-The Bash guard checks shell redirections and leaves mounted command arguments to the tools' own checks. If it cannot locate the live session to read its Bash mounts, it uses the enabled tool names accepted by the host as shell command names.
+The Bash guard checks shell redirections and leaves mounted command arguments to the tools' own checks. If it cannot read the live session's Bash mounts, it estimates them from the enabled tools using the host's default mount rules. Tools the host always keeps top-level are excluded. Session-specific pins are unavailable to the fallback.
 
 Repositories without a marker are unaffected. A malformed marker, or a path-resolution or file-identity error, refuses the call. The hook does not intercept `eval`, editors launched from bash or other programs that write files; shell variables and indirect writes can evade it.
 
