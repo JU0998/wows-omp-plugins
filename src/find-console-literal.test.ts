@@ -361,4 +361,37 @@ describe("zero ranked hits", () => {
     expect(frame).not.toContain("not exhaustive");
     expect(texts.join("\n")).toContain("No ranked hits.");
   });
+
+  test("a wrapped notice above many literal matches keeps a short terminal console inside its rows", async () => {
+    const report = zeroHits(3);
+    report.lexicalFallback = Array.from({ length: 12 }, (_, index) => ({
+      rel: `src/file${index}.ts`,
+      line: index + 1,
+      snippet: `const versions${index} = 1;`,
+    }));
+    const short = { size: () => ({ columns: 100, rows: 18 }) };
+    const root = createRoot(() => new FindConsole(new FindResultsController(report, reader, true), short).view());
+    const term = createTestTerminal(() => ({ layer: root }), { columns: 100, rows: 18 });
+    let full: string[];
+    try {
+      await Promise.resolve();
+      term.render();
+      full = term.screen();
+    } finally {
+      term.dispose();
+    }
+    expect(full).toHaveLength(18);
+    expect(full[17]).toContain("[ Close ⎋ ]");
+    expect(full.slice(0, 6).join("\n").replace(/\s+/g, " ")).toContain("not exhaustive");
+    setNativeRenderingForTest(true);
+    let sheet: UiNode;
+    try {
+      sheet = createRoot(() => new FindConsole(new FindResultsController(report, reader, true), short).view());
+    } finally {
+      setNativeRenderingForTest(false);
+    }
+    await Promise.resolve();
+    const literal = described(sheet).find((node) => node.k === "list" && node.key === "literal");
+    expect((literal?.c ?? []).filter((child) => child.k === "item")).toHaveLength(12);
+  });
 });

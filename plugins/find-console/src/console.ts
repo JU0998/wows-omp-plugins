@@ -468,7 +468,11 @@ export class FindConsole {
     const whole = ranges && hit && !hit.literal && hit.scope === "whole-file";
     // Section heads and the blank row between sections, then the rows left for list items.
     const sections = 1 + (literal ? 1 : 0) + (rangeList || whole ? 1 : 0);
-    let left = rows === undefined ? 0 : rows - (sections - 1) - sections;
+    const emptyText = ranked ? undefined : report.coverage === "unavailable" ? "No ranked hits." : emptyResult(report, "No ranked hits");
+    const emptyLines = emptyText
+      ? wrappedRows(emptyText, width, rows === undefined ? 3 : Math.max(1, Math.min(3, rows - (literal ? 3 : 0))))
+      : 0;
+    let left = rows === undefined ? 0 : rows - (sections - 1) - sections - Math.max(0, emptyLines - 1);
     let rangeRows = 0;
     let hitRows = 0;
     let literalRows = 0;
@@ -527,11 +531,9 @@ export class FindConsole {
         ),
       );
       used += 1 + list.rows;
-    } else {
-      const text = report.coverage === "unavailable" ? "No ranked hits." : emptyResult(report, "No ranked hits");
-      const lines = wrappedRows(text, width, rows === undefined ? 3 : Math.max(1, Math.min(3, rows - used - (literal ? 2 : 0))));
-      nodes.push(h("text", { key: "no-hits", spans: [span(text, "muted")], wrap: "word", lines }));
-      used += lines;
+    } else if (emptyText) {
+      nodes.push(h("text", { key: "no-hits", spans: [span(emptyText, "muted")], wrap: "word", lines: emptyLines }));
+      used += emptyLines;
     }
     if (literal) {
       const list = this.#list(
