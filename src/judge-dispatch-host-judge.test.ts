@@ -48,11 +48,13 @@ interface SessionSpec {
   costGate?: { cap: number; spent: number };
   jobRetention?: number;
   toolCallTimeoutMs?: number;
+  evalJs?: boolean;
 }
 
 interface ChildScenario {
   sessions: SessionSpec[];
   response: "success" | "unauthorized" | "network-error";
+  blockedAgent?: string;
   agentChoice?: string;
   /** The difficulty the stub judge answers; the hardest offered by default. */
   difficultyChoice?: string;
@@ -163,6 +165,7 @@ async function executeChildScenario(scenario: ChildScenario): Promise<ChildRepor
     const { AgentOutputManager } = await import("@oh-my-pi/pi-coding-agent/task/output-manager");
     const { TaskTool } = await import("@oh-my-pi/pi-coding-agent/task");
     const { ModelMentionRegistry } = await import("@oh-my-pi/pi-coding-agent/session/model-mentions");
+    const { cfgEvalJs, cfgEvalPy } = await import("@oh-my-pi/pi-coding-agent/eval/settings");
     const {
       cfgTaskAgentModelOverrides,
       cfgTaskBatch,
@@ -185,6 +188,10 @@ async function executeChildScenario(scenario: ChildScenario): Promise<ChildRepor
       if (session.batch !== undefined) cfgTaskBatch.override(settings, session.batch);
       if (session.disabledAgents) cfgTaskDisabledAgents.override(settings, session.disabledAgents);
       if (session.maxDepth !== undefined) cfgTaskMaxRecursionDepth.override(settings, session.maxDepth);
+      if (session.evalJs !== undefined) {
+        cfgEvalJs.override(settings, session.evalJs);
+        cfgEvalPy.override(settings, false);
+      }
       if (session.toolCallTimeoutMs !== undefined) cfgExtensionHandlersToolCallTimeoutMs.override(settings, session.toolCallTimeoutMs);
       if (scenario.explicitRole) {
         cfgModelRoles.override(settings, { abliterated: "openai/gpt-5-mini", task: "openai/gpt-5" });
@@ -473,6 +480,7 @@ async function runIsolatedScenario(scenario: ChildScenario): Promise<ChildReport
       XDG_STATE_HOME: join(isolationRoot, ".xdg-state"),
       PI_CODING_AGENT_DIR: join(isolationRoot, ".agent"),
       NO_COLOR: "1",
+      ...(scenario.blockedAgent ? { PI_BLOCKED_AGENT: scenario.blockedAgent } : {}),
       [CHILD_SCENARIO_ENV]: JSON.stringify(scenario),
     },
     stdout: "pipe",
@@ -558,6 +566,41 @@ async function registerTests(): Promise<void> {
       });
     });
 
+    test("exec keeps replacements that cover the enabled execution tools", async () => {
+      await withProjects([{}], async ([project]) => {
+        if (!project) throw new Error("missing project");
+        const agents = join(project, ".omp", "agents");
+        await mkdir(agents, { recursive: true });
+        for (const [name, tools] of [
+          ["alias", "read, exec"],
+          ["shell", "read, bash"],
+          ["both", "read, bash, eval"],
+        ]) {
+          await Bun.write(
+            join(agents, `${name}.md`),
+            `---\nname: ${name}\ndescription: Run an assigned command\ntools: ${tools}\n---\nRun the requested command.`,
+          );
+        }
+        const description = "# Available Agents\n- `alias`\n- `shell`\n- `both`\n- `sonic`";
+        const inputs = ["alias", "both"].map((agent) => ({ agent, task: "Run the assigned command" }));
+        const report = await runIsolatedScenario({
+          sessions: [true, false].map((evalJs) => ({ project, calls: inputs.length, inputs, description, evalJs })),
+          response: "success",
+          agentChoice: "alias",
+          hostKey: HOST_KEY,
+        });
+        expect(
+          report.requests.map(({ body }) => JSON.parse(body).state.candidates.map(({ name }: { name: string }) => name)),
+          diagnostics(report),
+        ).toEqual([
+          ["alias", "both", "sonic"],
+          ["alias", "both", "sonic"],
+          ["alias", "shell", "both", "sonic"],
+          ["both", "sonic"],
+        ]);
+      });
+    });
+
     test("a request that lists task only routes to a candidate that can delegate", async () => {
       await withProjects([{}], async ([project]) => {
         if (!project) throw new Error("missing project");
@@ -568,6 +611,7 @@ async function registerTests(): Promise<void> {
           ["named-grant", "spawns: reviewer\n"],
           ["missing-grant", "spawns: unknown\n"],
           ["disabled-grant", "spawns: scout\n"],
+          ["blocked-grant", "spawns: security-reviewer\n"],
         ]) {
           await Bun.write(
             join(agents, `${name}.md`),
@@ -581,11 +625,12 @@ async function registerTests(): Promise<void> {
               project,
               calls: 1,
               inputs: [input],
-              parentSpawns: "task,dispatcher,sonic,named-grant,missing-grant,disabled-grant",
+              parentSpawns: "task,dispatcher,sonic,named-grant,missing-grant,disabled-grant,blocked-grant,security-reviewer",
               disabledAgents: ["scout"],
             },
           ],
           response: "success",
+          blockedAgent: "security-reviewer",
           agentChoice: "sonic",
           hostKey: HOST_KEY,
         });

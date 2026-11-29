@@ -8,7 +8,9 @@ Candidates come from the agent list in the live `task` tool description. If that
 
 Before asking the judge, the plugin checks that each replacement covers every tool in the requested agent's `AgentDefinition.tools`. A candidate with no `tools` list covers only built-ins that OMP can give to a subagent by default. This excludes `checkpoint`, `rewind`, `manage_skill` and `learn`, which require an explicit list even when enabled. It also excludes extension tools because the tool metadata available to the plugin does not tell it which extensions' tools are active by default in the child. If the requested agent has no list, this check leaves all otherwise eligible replacements available. An empty list declares zero tools.
 
-A request that lists `task` also needs a replacement with a usable `spawns` grant: a wildcard or a named grant that includes a discovered, enabled agent. OMP discovery supplies the implicit wildcard when an agent lists `task` and omits `spawns`.
+For both the requested agent and its replacements, the plugin expands `exec` to `bash` plus `eval` when either eval backend is enabled.
+
+A request that lists `task` also needs a usable `spawns` grant. A wildcard qualifies, as does a named grant that includes a discovered, enabled agent other than the one blocked by `PI_BLOCKED_AGENT`. OMP discovery supplies the implicit wildcard when an agent lists `task` and omits `spawns`.
 
 OMP's classification of the requested agent's own tools determines whether the request is read-only. A read-only request can only switch to an agent with read-only tools and no `spawns` grant. Any grant rules out a replacement, even if it cannot be used in the current session. The requested agent remains an option, so one eligible replacement is enough for the judge to make a choice.
 

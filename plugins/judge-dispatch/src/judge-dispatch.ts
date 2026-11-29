@@ -17,6 +17,8 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { type AgentDefinition, discoverAgents, isReadOnlyAgent } from "@oh-my-pi/pi-coding-agent/task";
 import { resolveSpawnPolicy } from "@oh-my-pi/pi-coding-agent/task/spawn-policy";
+import { resolveEvalBackends } from "@oh-my-pi/pi-coding-agent/tools/eval-backends";
+import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools/registry";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
 import { isRecord } from "@oh-my-pi/pi-utils";
 
@@ -155,6 +157,7 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
   const disabledAgents = readHostSetting(settings, "task.disabledAgents") as readonly string[];
   const modelOverrides = readHostSetting(settings, "task.agentModelOverrides") as Record<string, string | string[] | undefined>;
   const activeModelPattern = ctx.model ? formatModelStringWithRouting(ctx.model) : undefined;
+  const { python, js } = resolveEvalBackends({ settings } as ToolSession);
 
   return legalNames
     .filter((name) => name !== blockedAgent)
@@ -163,15 +166,23 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
     .map((agent) => {
       const policy = resolveSpawnPolicy(agent.spawns === "*" ? "*" : (agent.spawns?.join(",") ?? ""));
       const hasReachableTarget =
-        policy.allowedAgents === null || policy.allowedAgents.some((name) => byName.has(name) && !disabledAgents.includes(name));
+        policy.allowedAgents === null ||
+        policy.allowedAgents.some((name) => name !== blockedAgent && byName.has(name) && !disabledAgents.includes(name));
       const spawnGrant = hasReachableTarget ? "available" : agent.spawns?.length ? "unavailable" : "none";
+      let tools = agent.tools;
+      // OMP task/executor.ts expands the frontmatter `exec` alias using the configured eval backends.
+      if (tools?.includes("exec")) {
+        tools = tools.filter((tool) => tool !== "exec");
+        if (!tools.includes("bash")) tools.push("bash");
+        if ((python || js) && !tools.includes("eval")) tools.push("eval");
+      }
       return {
         name: agent.name,
         description: agent.description,
         source: agent.source,
         readOnly: isReadOnlyAgent(agent),
         spawnGrant,
-        tools: agent.tools,
+        tools,
         taggedModel: taggedModels.has(agent.name),
         patterns: resolveAgentModelSelection({
           settingsOverride: modelOverrides[agent.name],
