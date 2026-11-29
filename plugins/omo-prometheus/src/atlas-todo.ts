@@ -72,12 +72,12 @@ export function syncAtlasTodos(
 }
 
 /**
- * Any non-view host todo call redraws the HUD. Naming a row by the state it already has changes nothing; with no
+ * A committed non-view host todo call redraws the HUD. Naming a row by the state it already has changes nothing; with no
  * running or finished row, the host would mark the first pending item running anyway.
  */
 export function atlasTodoRefreshCall(ledger: ExecutionLedger): string {
   const tasks = atlasTodoPhases(ledger).flatMap((phase) => phase.tasks);
   const task = tasks.find((item) => item.status === "in_progress") ?? tasks.find((item) => item.status === "completed") ?? tasks[0];
   const call = { op: task?.status === "completed" ? "done" : "start", task: task?.content };
-  return `Refresh the todo HUD now with the already-synced item: todo(${JSON.stringify(call)}). Until a todo call has succeeded, task dispatch, wait and atlas_release are refused, even in the same response as the todo call, because the guard checks before either runs: pair the todo call only with independent read-only calls, and send task, wait or atlas_release in the next response. One call covers every ledger change before it. Do not edit Atlas phases manually.`;
+  return `Refresh the todo HUD now with the already-synced item: todo(${JSON.stringify(call)}). Task dispatch, wait and atlas_release can proceed once todo succeeds or its backend refuses the refresh. The guard checks before either tool runs, so pair the todo call only with independent read-only calls and send task, wait or atlas_release in the next response. One call covers every ledger change before it. Do not edit Atlas phases manually.`;
 }

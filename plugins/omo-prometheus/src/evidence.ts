@@ -119,6 +119,46 @@ const DISPATCH_REJECTIONS = [
   /^The task tool uses `outputSchema`; rename the stale `schema` field\.$/,
 ];
 
+function nativeDispatchRejected(text: string, details: unknown): boolean {
+  if (DISPATCH_REJECTIONS.some((pattern) => pattern.test(text))) return true;
+  return (
+    object(details) &&
+    details.projectAgentsDir === null &&
+    details.totalDurationMs === 0 &&
+    Array.isArray(details.results) &&
+    details.results.length === 0 &&
+    /^(?:Task execution failed: |Task [\s\S]+? failed preflight: )\S/.test(text)
+  );
+}
+
+const TASK_RESULT_CLOSE = "\n</task-result>";
+const MERGE_SUMMARY_OPEN = "\n<merge-summary>\n";
+const MERGE_SUMMARY_CLOSE = "\n</merge-summary>";
+// The native task adapter renders these isolation-summary.md failures only in the member's merge-summary suffix.
+const UNAPPLIED_ISOLATION_NOTICE =
+  /^&lt;system-notification>((?:Branch merge failed:|Branch merge failed while capturing the task branch:|Merge phase failed:|Patches were not applied and must be handled manually\.|Some nested repository patches failed to apply:)[\s\S]*?)&lt;\/system-notification>/m;
+
+function nativeTaskResultStart(text: string, childId: string, end: number): number {
+  const header = `<task-result id="${childId}" `;
+  const start = text.lastIndexOf(`\n${header}`, end);
+  return start >= 0 ? start + 1 : text.startsWith(header) ? 0 : -1;
+}
+
+function nativeMergeFailure(text: string, start: number, end: number): string | undefined {
+  const summaryEnd = end - MERGE_SUMMARY_CLOSE.length;
+  if (start < 0 || summaryEnd <= start || !text.startsWith(MERGE_SUMMARY_CLOSE, summaryEnd)) return undefined;
+  const summaryStart = text.lastIndexOf(MERGE_SUMMARY_OPEN, summaryEnd);
+  if (summaryStart <= start) return undefined;
+  return UNAPPLIED_ISOLATION_NOTICE.exec(text.slice(summaryStart + MERGE_SUMMARY_OPEN.length, summaryEnd))?.[1];
+}
+
+function asyncMergeFailure(job: Record<string, unknown>, childId: string): string | undefined {
+  const text = job.resultText;
+  if (job.status !== "completed" || typeof text !== "string") return undefined;
+  const end = text.lastIndexOf(TASK_RESULT_CLOSE);
+  return nativeMergeFailure(text, nativeTaskResultStart(text, childId, end), end);
+}
+
 interface FailureDetails {
   failureClass: FailureClass;
   check: string;
@@ -644,17 +684,17 @@ export class ChildEvidence {
     }
   }
 
-  observeTaskResult(sessionId: string, toolCallId: string, details: unknown, isError = false, nativeError?: string): void {
+  observeTaskResult(sessionId: string, toolCallId: string, details: unknown, isError = false, resultText?: string): void {
     this.unboundJobs.observeResearchResult(sessionId, toolCallId, details);
     // Only known native preflight returns prove rejection before execution. Tool arguments, a missing registry entry,
     // or an empty result array alone never establish dispatch origin.
     const assignments = this.#dispatches.get(`${sessionId}:${toolCallId}`);
     if (!assignments) return;
+    const nativeError = isError ? resultText : undefined;
     for (const assignment of assignments) assignment.returnedAt ??= Date.now();
     if (
-      isError &&
       typeof nativeError === "string" &&
-      DISPATCH_REJECTIONS.some((pattern) => pattern.test(nativeError.trim())) &&
+      nativeDispatchRejected(nativeError.trim(), details) &&
       (!object(details) || ((!Array.isArray(details.results) || !details.results.length) && !details.async && !details.progress)) &&
       assignments.every(
         (assignment) =>
@@ -693,12 +733,24 @@ export class ChildEvidence {
       }
     }
     if (Array.isArray(details.results)) {
-      for (const result of details.results) {
+      let endBefore = resultText && details.results.some((result) => object(result) && result.isolated === true) ? resultText.length : 0;
+      for (let index = details.results.length - 1; index >= 0; index -= 1) {
+        const result = details.results[index];
         if (!object(result) || typeof result.id !== "string" || !Number.isInteger(result.index)) continue;
+        let mergeFailure: string | undefined;
+        if (resultText && endBefore > 0) {
+          const end = resultText.lastIndexOf(TASK_RESULT_CLOSE, endBefore - TASK_RESULT_CLOSE.length);
+          const start = nativeTaskResultStart(resultText, result.id, end);
+          if (start >= 0 && end > start) {
+            endBefore = start;
+            if (result.isolated === true) mergeFailure = nativeMergeFailure(resultText, start, end);
+          }
+        }
         const assignment = assignments[result.index as number];
         if (!assignment) continue;
         const child = this.#children.get(`${sessionId}:${result.id}`);
-        const finalStatus = result.exitCode === 0 && result.aborted !== true && result.error === undefined ? "completed" : "failed";
+        const finalStatus =
+          result.exitCode === 0 && result.aborted !== true && result.error === undefined && !mergeFailure ? "completed" : "failed";
         assignment.finalStatus = finalStatus;
         assignment.nativeChildId = result.id;
         assignment.cancelled = result.aborted === true;
@@ -706,7 +758,7 @@ export class ChildEvidence {
           assignment.nativeError =
             typeof result.error === "string"
               ? result.error
-              : `Native task exited ${String(result.exitCode)}${result.aborted === true ? " (aborted)" : ""}`;
+              : (mergeFailure ?? `Native task exited ${String(result.exitCode)}${result.aborted === true ? " (aborted)" : ""}`);
         if (child?.assignment === assignment && !child.reactivation)
           child.finalStatus = child.finalStatus === "failed" ? "failed" : finalStatus;
       }
@@ -738,6 +790,7 @@ export class ChildEvidence {
         !(job.promise instanceof Promise)
       )
         continue;
+      const childId = job.agentId;
       for (const assignments of this.#dispatches.values()) {
         for (const assignment of assignments) {
           if (
@@ -760,10 +813,13 @@ export class ChildEvidence {
               const finalJob = object(current) ? current : job;
               assignment.settled = true;
               assignment.cancelled ||= finalJob.status === "cancelled";
-              assignment.finalStatus = finalJob.status === "completed" && assignment.finalStatus !== "failed" ? "completed" : "failed";
+              const mergeFailure = asyncMergeFailure(finalJob, childId);
+              assignment.finalStatus =
+                finalJob.status === "completed" && assignment.finalStatus !== "failed" && !mergeFailure ? "completed" : "failed";
               if (assignment.finalStatus === "failed")
                 assignment.nativeError ??=
-                  typeof finalJob.errorText === "string" ? finalJob.errorText : "Native async task failed during final integration";
+                  mergeFailure ??
+                  (typeof finalJob.errorText === "string" ? finalJob.errorText : "Native async task failed during final integration");
               const child = this.#children.get(`${sessionId}:${job.agentId}`);
               if (child?.assignment === assignment && !child.reactivation) child.finalStatus = assignment.finalStatus;
               native.onSettled();

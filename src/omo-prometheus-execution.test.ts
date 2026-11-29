@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { AgentSession, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { SingleResult } from "@oh-my-pi/pi-coding-agent/task/task-details";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import type { UiNode } from "@oh-my-pi/pi-tui";
@@ -137,6 +138,7 @@ async function scenario(name: string, root: string): Promise<void> {
     ownerId: string;
     promise: Promise<void>;
     errorText?: string;
+    resultText?: string;
     agentOutputPublished?: boolean;
   };
   const nativeJobs: NativeJob[] = [];
@@ -336,6 +338,7 @@ async function scenario(name: string, root: string): Promise<void> {
         { name: "bash", sourceInfo: { source: "builtin" } },
         { name: "propose", sourceInfo: { source: "builtin" } },
         { name: "wait", sourceInfo: { source: "builtin" } },
+        { name: "todo", sourceInfo: { source: "builtin" } },
         { name: "ask", sourceInfo: { source: "builtin" } },
         ...[...tools.values()].map((tool) => ({
           name: tool.name,
@@ -1043,18 +1046,22 @@ async function scenario(name: string, root: string): Promise<void> {
     return;
   }
 
-  const prepare = async (id: string): Promise<PreparedAssignment> => {
+  const prepare = async (
+    id: string,
+    shapeInput?: (input: Record<string, unknown>, current: ExecutionLedger) => Record<string, unknown>,
+  ): Promise<PreparedAssignment> => {
     const result = await call({ action: "start", id });
     ok(result);
     const item = await row(id);
     const current = await ledger();
     const toolCallId = `dispatch-${sequence++}`;
-    const input = {
+    const assignment = {
       agent: item.dispatchAgent,
       task: `review_kind: compliance\natlas_assignment: ${JSON.stringify({ planSha256: current.planSha256, rows: { [id]: item.attempt } })}\nPerform ${item.title}; acceptance: ${item.acceptance}`,
       solutionSpace: "Known scoped assignment",
       ...(result.details?.outputSchema ? { outputSchema: result.details.outputSchema, schemaMode: "strict" } : {}),
     };
+    const input = shapeInput ? shapeInput(assignment, current) : assignment;
     assert.equal(await hook("tool_call", { toolName: "task", toolCallId, input }), undefined);
     const startText = result.content.map((part: { text?: string }) => part.text ?? "").join("\n");
     return { item, current, toolCallId, input, startText };
@@ -1565,6 +1572,41 @@ async function scenario(name: string, root: string): Promise<void> {
     assert.deepEqual((await row("T1")).retry?.windows[0], history);
     await finish("T1");
     assert.equal((await row("T1")).status, "done");
+    return;
+  }
+  if (name === "retry-single-policy-preflight" || name === "retry-batch-policy-preflight") {
+    const { TaskTool } = await import("@oh-my-pi/pi-coding-agent/task");
+    const { cfgTaskBatch } = await import("@oh-my-pi/pi-coding-agent/task/settings");
+    const batch = name === "retry-batch-policy-preflight";
+    cfgTaskBatch.override(settings, batch);
+    const task = TaskTool.withAgents({ cwd: root, settings, getSessionSpawns: () => "*" } as ToolSession, []);
+    const prepared = await prepare("T1", (input) => {
+      const invalid = { ...input, outputSchema: "{broken" };
+      return batch ? { context: "Implement the prerequisite", tasks: [invalid] } : invalid;
+    });
+    const result = await task.execute(prepared.toolCallId, prepared.input);
+    assert.equal(result.isError, true);
+    const message = result.content[0];
+    assert(message?.type === "text");
+    assert.match(message.text, /Invalid caller output schema/);
+    await hook("tool_result", { ...result, toolName: "task", toolCallId: prepared.toolCallId, input: prepared.input });
+    ok(
+      await call({
+        action: "fail",
+        id: "T1",
+        failureClass: "harness",
+        check: "native task preflight",
+        firstError: message.text,
+        evidence: "Inspected the native rejection of an invalid output schema before dispatch",
+      }),
+    );
+    const current = await row("T1");
+    const window = current.retry?.windows[0];
+    assert.equal(window?.failures[0]?.origin, "dispatch");
+    assert.equal(current.status, "in_progress");
+    assert.equal(current.attempt, prepared.item.attempt);
+    assert.equal(window?.harnessRepair, undefined);
+    assert.equal(window?.openedAt, undefined);
     return;
   }
   if (name === "retry-pre-spawn" || name === "retry-context-validation") {
@@ -2262,7 +2304,7 @@ async function scenario(name: string, root: string): Promise<void> {
     await finish("F1");
     return;
   }
-  if (name === "progress-guard") {
+  if (name === "progress-guard" || name === "progress-guard-todo-veto") {
     activeTools = [...activeTools, "todo"];
     const refreshTodo = (op: string) =>
       hook("tool_result", {
@@ -2291,6 +2333,35 @@ async function scenario(name: string, root: string): Promise<void> {
     assert.match((await guarded("wait")) ?? "", /todo HUD/);
     await refreshTodo("view");
     assert.match((await guarded("wait")) ?? "", /todo HUD/);
+    if (name === "progress-guard-todo-veto") {
+      const release = { reason: "Inspect eligibility" };
+      assert.match((await guarded("atlas_release", release)) ?? "", /todo HUD/);
+      const { TodoTool } = await import("@oh-my-pi/pi-coding-agent/tools/todo");
+      const todo = new TodoTool({
+        cwd: root,
+        settings,
+        hasUI: false,
+        getSessionSpawns: () => "*",
+        getSessionFile: () => join(root, "main.jsonl"),
+        getTodoPhases: live.getTodoPhases,
+        setTodoPhases: live.setTodoPhases,
+        applyTodoChange: () => ({ kind: "refused", message: "The todo backend rejected the refresh" }),
+      });
+      const saved = todoPhases;
+      const input = { op: "start" as const, task: `T1. ${first.title}` };
+      const toolCallId = `todo-${sequence++}`;
+      assert.equal(await guarded("todo", input, toolCallId), undefined);
+      const result = await todo.execute(toolCallId, input);
+      assert.equal(result.isError, true);
+      assert.equal(result.details?.uncommitted, "refused");
+      assert.equal(await hook("tool_result", { ...result, toolName: "todo", toolCallId, input }), undefined);
+      assert.deepEqual(todoPhases, saved);
+      assert.deepEqual(
+        [await guarded("wait"), await guarded("atlas_release", release), await guarded("task", bind(first))],
+        [undefined, undefined, undefined],
+      );
+      return;
+    }
     await refreshTodo("start");
     const dispatched = [];
     for (const [item, child] of [
@@ -2644,6 +2715,96 @@ async function scenario(name: string, root: string): Promise<void> {
     const redone = await verify("Redone");
     assert.match(redone.implemented.startText ?? "", /The owner chose to redo T1 with another design/);
     assert.equal(redone.scope, "full");
+    return;
+  }
+  if (name === "isolated-sync-merge-failure" || name === "isolated-async-merge-failure") {
+    const { renderIsolationSummary } = await import("@oh-my-pi/pi-coding-agent/task/isolation-runner");
+    const { formatTaskResultSummary } = await import("@oh-my-pi/pi-coding-agent/task/result-summary");
+    let sibling: LedgerItem | undefined;
+    if (name === "isolated-sync-merge-failure") {
+      ok(await call({ action: "start", id: "T3" }));
+      sibling = await row("T3");
+    }
+    const prepared = await prepare("T1", (input, current) => {
+      const isolated = { ...input, isolated: true };
+      if (!sibling) return isolated;
+      const siblingInput = {
+        agent: sibling.dispatchAgent,
+        isolated: true,
+        task: `atlas_assignment: ${JSON.stringify({ planSha256: current.planSha256, rows: { T3: sibling.attempt } })}\nExecute T3`,
+      };
+      return { context: "Independent work", tasks: [isolated, siblingInput] };
+    });
+    const failed: SingleResult = {
+      id: "ConflictedWorker",
+      index: 0,
+      agent: "task",
+      agentSource: "bundled",
+      task: "Implement the prerequisite",
+      exitCode: 0,
+      output: "The change passed its unit check in isolation.",
+      stderr: "",
+      truncated: false,
+      durationMs: 10,
+      tokens: 10,
+      requests: 1,
+      isolated: true,
+      branchName: "omp/task/ConflictedWorker",
+    };
+    const mergeSummary = renderIsolationSummary({
+      kind: "branch-merge-failed",
+      branchName: failed.branchName,
+      conflict: "The parent and task edited the same line in src/value.ts",
+    });
+    const failedText = formatTaskResultSummary(failed, { totalDurationMs: failed.durationMs, mergeSummary });
+    if (sibling) {
+      const { toolCallId, input } = prepared;
+      const successful: SingleResult = { ...failed, id: "AppliedWorker", index: 1, task: "Execute T3", branchName: undefined };
+      const quoted = formatTaskResultSummary(
+        { ...failed, id: "AppliedWorker.Nested" },
+        { totalDurationMs: failed.durationMs, mergeSummary },
+      );
+      successful.output = `No changes were needed. A nested result I inspected:\n${quoted}`;
+      await publish(prepared, failed.id, { content: failed.output, finalResult: false });
+      await publish({ ...prepared, item: sibling }, successful.id, {
+        content: successful.output,
+        finalResult: false,
+        index: 1,
+      });
+      await hook("tool_result", {
+        toolName: "task",
+        toolCallId,
+        input,
+        isError: false,
+        details: { results: [failed, successful] },
+        content: [{ type: "text", text: `${failedText}\n\n${formatTaskResultSummary(successful, { totalDurationMs: 10 })}` }],
+      });
+      ok(await done("T3", successful.id));
+    } else {
+      await publish(prepared, failed.id, { content: failed.output, asyncStatus: "running" });
+      const job = nativeJobs.find((job) => job.agentId === failed.id);
+      assert(job);
+      job.resultText = failedText;
+      job.status = "completed";
+      await hook("context", { messages: [] });
+    }
+    refused(await done("T1", failed.id));
+    assert.equal((await row("T1")).receipt, undefined);
+    ok(
+      await call({
+        action: "fail",
+        id: "T1",
+        childAgentId: failed.id,
+        check: "native integration",
+        evidence: "Inspected the merge conflict",
+      }),
+    );
+    const item = await row("T1");
+    const failure = item.retry?.windows[0]?.failures[0];
+    assert.equal(item.status, "open");
+    assert.equal(failure?.origin, "execution");
+    assert(failure?.output);
+    assert.match(await readFile(failure.output.path, "utf8"), /src\/value\.ts/);
     return;
   }
   if (name === "final-native-outcome") {
@@ -4203,10 +4364,13 @@ if (process.env[CHILD_ENV]) {
       "gate-diverging",
       "heavy-diverging-redo",
       "progress-guard",
+      "progress-guard-todo-veto",
       "progress-reports",
       "ask-guard",
       "untrusted-children",
       "final-native-outcome",
+      "isolated-sync-merge-failure",
+      "isolated-async-merge-failure",
       "reopen-running",
       "resume",
       "resume-default-reference",
@@ -4312,6 +4476,8 @@ if (process.env[CHILD_ENV]) {
       "retry-auto-grant",
       "retry-pre-spawn",
       "retry-context-validation",
+      "retry-single-policy-preflight",
+      "retry-batch-policy-preflight",
       "retry-post-spawn",
       "retry-ambiguous-spawn",
       "retry-batch-validation",

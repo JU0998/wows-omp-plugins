@@ -316,7 +316,7 @@ export default function prometheus(pi: ExtensionAPI): void {
   const planReviews = new PlanReviews((error) => {
     pi.logger.warn("prometheus could not archive a diagnostic plan review", { error: errorMessage(error) });
   });
-  /** The latest todo refresh call each session still owes after a ledger row changed; cleared by any non-view todo call. */
+  /** The latest todo refresh call each session still owes after a ledger row changed. */
   const pendingTodoRefreshes = new Map<string, string>();
   /** Rows whose live child waits on a user-only step, per session, bound to the attempt that was running when marked. */
   const awaitingUser = new Map<string, Map<string, { attempt?: string; question: string }>>();
@@ -3566,12 +3566,7 @@ export default function prometheus(pi: ExtensionAPI): void {
         event.toolCallId,
         event.details,
         event.isError,
-        event.isError
-          ? event.content
-              .filter((part) => part.type === "text")
-              .map((part) => part.text)
-              .join("\n")
-          : undefined,
+        event.content.find((part) => part.type === "text")?.text,
       );
       observeFinalJobs(ctx);
       await settleDetached();
@@ -3580,7 +3575,8 @@ export default function prometheus(pi: ExtensionAPI): void {
     }
     if (!live) return undefined;
     const record = records.get(sessionId) ?? rehydrate(ctx) ?? recordFor(sessionId);
-    if (event.toolName === "todo" && !event.isError && record.phase === "executing") {
+    if (event.toolName === "todo" && record.phase === "executing") {
+      if (event.isError) observeFinalJobs(ctx);
       const details = event.details;
       if (
         details &&
@@ -3591,6 +3587,13 @@ export default function prometheus(pi: ExtensionAPI): void {
         Array.isArray(details.phases) &&
         details.phases.every(isTodoPhase)
       ) {
+        if (event.isError) {
+          if ("uncommitted" in details && details.uncommitted === "refused" && pendingTodoRefreshes.has(sessionId)) {
+            const ledger = await readLedger(ctx, record);
+            if (ledger && !mergeAtlasTodos(details.phases, ledger)) pendingTodoRefreshes.delete(sessionId);
+          }
+          return undefined;
+        }
         pendingTodoRefreshes.delete(sessionId);
         const ledger = await readLedger(ctx, record);
         if (!ledger) return undefined;
