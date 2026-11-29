@@ -451,25 +451,25 @@ function forgetFinishedDispatch(routing: SessionRouting, toolCallId: string, dis
   }
 }
 
-/** Native task progress carries item positions and allocated IDs as soon as background jobs are registered. */
-function bindBackgroundJobs(
+/** Native task progress identifies children by allocated ID and item index, including synchronous spawns. */
+function observeTaskProgress(
   routing: SessionRouting,
   ctx: ExtensionContext,
   toolCallId: string,
   dispatch: TaskDispatch,
   details: Partial<TaskToolDetails> | undefined,
 ): void {
-  if (!details?.async || !Array.isArray(details.progress)) return;
-  const background = new Map<string, number>();
-  const synchronous = new Set(Array.isArray(details.results) ? details.results.map(({ index }) => index) : []);
+  if (!Array.isArray(details?.progress)) return;
+  const background = details.async ? new Map<string, number>() : undefined;
+  const synchronous = background && Array.isArray(details.results) ? new Set(details.results.map(({ index }) => index)) : undefined;
   for (const row of details.progress) {
     const item = dispatch.items[row.index];
     if (!item) continue;
     item.allocatedId = row.id;
     if (isWorkflowOwnedAgent(row.agent)) item.observesOutcome = false;
-    if (!item.background && !synchronous.has(row.index)) background.set(row.id, row.index);
+    if (background && !item.background && !synchronous?.has(row.index)) background.set(row.id, row.index);
   }
-  if (background.size === 0) return;
+  if (!background?.size) return;
   const parent = AgentRegistry.global()
     .list()
     .find((ref) => ref.session?.sessionManager === ctx.sessionManager);
@@ -622,9 +622,9 @@ export default function judgeDispatch(pi: ExtensionAPI): void {
     const dispatch = routing.dispatched.get(event.toolCallId);
     if (!dispatch) return;
     try {
-      bindBackgroundJobs(routing, ctx, event.toolCallId, dispatch, taskDetails(event.partialResult));
+      observeTaskProgress(routing, ctx, event.toolCallId, dispatch, taskDetails(event.partialResult));
     } catch (error) {
-      pi.logger.warn("judge-dispatch could not observe background jobs", { error: errorMessage(error) });
+      pi.logger.warn("judge-dispatch could not observe task progress", { error: errorMessage(error) });
     }
   });
 
@@ -635,7 +635,7 @@ export default function judgeDispatch(pi: ExtensionAPI): void {
     if (!dispatch) return;
     const details = taskDetails(event.result);
     try {
-      bindBackgroundJobs(routing, ctx, event.toolCallId, dispatch, details);
+      observeTaskProgress(routing, ctx, event.toolCallId, dispatch, details);
       observeTaskOutcomes(routing, dispatch, details, event.isError);
     } catch (error) {
       pi.logger.warn("judge-dispatch could not observe task outcomes", { error: errorMessage(error) });
@@ -769,7 +769,6 @@ export default function judgeDispatch(pi: ExtensionAPI): void {
       const route = item?.route;
       if (!item || !route) return undefined;
       item.route = undefined;
-      item.allocatedId ??= event.spawnKey;
       if (route.agent !== event.agent || prometheusExecuting(ctx)) return undefined;
       // The decision was made against the agent's selectors at `tool_call`; skip it if the host now starts elsewhere.
       const settings = scopedSettings(ctx);

@@ -245,9 +245,12 @@ must name the checks in every assignment.
 and its thinking level and model only at spawn. OMP's `before_subagent_spawn` hook
 can replace a child's model patterns but not its agent type or role identity. Since
 19.3.0 it identifies a `task` item by `parentToolCallId` and `itemIndex` (a flat
-call is index `0`), which judge-dispatch uses to correlate routed items; its
-`spawnKey` is the child id the host allocates, used as the retry key for an
-unnamed item.
+call is index `0`), which judge-dispatch uses to correlate routed items. Its
+`spawnKey` is not a reliable child id: a synchronous unnamed spawn gets the
+synthetic `<parentToolCallId>:<itemIndex>` before the host allocates the real id.
+Retry records use the caller's task name, or for an unnamed task the child id
+that progress, a result row or the background job reports; none is kept
+otherwise.
 `eval.agent()` and `workpool()` remain unrouted.
 judge-dispatch has no per-task model pin. The per-task model route is OMP's native
 `task.perCallModel` item field `model`, available since 18.14.2 and so present on every

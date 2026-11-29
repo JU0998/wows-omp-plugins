@@ -255,6 +255,15 @@ describe("routing authority boundaries", () => {
     expect(routableCandidates("task", roster)?.map(({ name }) => name)).toEqual(["task", "reviewer", "sonic"]);
     expect(routableCandidates("reviewer", roster)?.map(({ name }) => name)).toEqual(["task", "reviewer", "sonic"]);
   });
+
+  test.each(["checkpoint", "rewind", "manage_skill", "learn"])("the host requires an explicit subagent tool list for %s", (tool) => {
+    const roster = [
+      { name: "requested", readOnly: false, hasSpawnGrant: false, tools: ["read", tool] },
+      { name: "unlisted", readOnly: false, hasSpawnGrant: false },
+      { name: "explicit", readOnly: false, hasSpawnGrant: false, tools: [tool, "read", "grep"] },
+    ];
+    expect(routableCandidates("requested", roster)?.map(({ name }) => name)).toEqual(["requested", "explicit"]);
+  });
 });
 
 describe("routing decision acceptance", () => {

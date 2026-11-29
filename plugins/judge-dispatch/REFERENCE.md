@@ -6,7 +6,7 @@ English | [简体中文](REFERENCE.zh.md)
 
 Candidates come from the agent list in the live `task` tool description. If that list is missing, unreadable or empty, the plugin skips judgment. The `task` tool revalidates any agent name the plugin writes.
 
-Before asking the judge, the plugin checks that each replacement covers every tool in the requested agent's `AgentDefinition.tools`. A candidate with no `tools` list is unrestricted and covers any explicit list. If the requested agent has no list, this check leaves all otherwise eligible replacements available. An empty list is explicit and declares zero tools.
+Before asking the judge, the plugin checks that each replacement covers every tool in the requested agent's `AgentDefinition.tools`. A candidate without a `tools` list covers ordinary tools. OMP only grants `checkpoint`, `rewind`, `manage_skill` and `learn` to subagents with an explicit list, when their settings allow them. A request that lists one of these tools therefore needs a replacement that also lists it. If the requested agent has no list, this check leaves all otherwise eligible replacements available. An empty list declares zero tools.
 
 OMP's classification of the requested agent's own tools determines whether the request is read-only. A read-only request can only switch to an agent with read-only tools and no `spawns` grant. Any grant rules out a replacement, even if it cannot be used in the current session. The requested agent remains an option, so one eligible replacement is enough for the judge to make a choice.
 
@@ -48,6 +48,8 @@ The parent retries a task by passing its original name as `name`. For an unnamed
 - A child ends aborted, with a nonzero exit, or with an error after it ran with a routine tier or a step down. The next dispatch counts as `standard`.
 
 The `task` call's `tool_execution_end` details identify synchronous results by item position. If the call ends in error, a synchronous item with no result row counts as failed if its spawn received a routine tier or a thinking step down. Sibling result rows describe their own items. For a background child, the plugin binds the parent session's job by child ID and dispatch time on the first `tool_execution_update` that identifies it, or at the end of the call if the first identifying frame is the result. At settlement it reads the job's terminal status and the `<output>` or `<preview>` block in its `<task-result>` text. Retry records cover tasks eligible for routing.
+
+For unnamed tasks, the plugin gets the allocated ID from progress, a result row, or the background job. A synchronous spawn can emit `before_subagent_spawn` before OMP allocates its child ID. Its `spawnKey` can be a caller label or a synthetic `<parentToolCallId>:<itemIndex>` value. Background spawns can already have an allocated ID at that point. The plugin uses the ID from progress, results or jobs in either case. If a synchronous call fails before any event reports an allocated ID, there is no ID-keyed retry record.
 
 The next eligible dispatch under that name keeps the requested agent, skips the judge and uses the recorded difficulty for tiers and thinking steps. Returning that raised route consumes the record. Calls that bypass routing, time out or fail open leave the record available for a later dispatch. Up to 256 retry records are kept, oldest first out.
 

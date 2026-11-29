@@ -672,18 +672,19 @@ async function registerTests(): Promise<void> {
       });
     });
 
-    test("same-named items get their own spawn routes by call ID and item index", async () => {
+    test("overlapping calls with reused names get their own routes at each batch index", async () => {
       await withProjects([{ routeAgent: false, modelTiers: "demanding=@abliterated" }], async ([project]) => {
         if (!project) throw new Error("missing project");
         const input = reviewTask("Shared", "task");
         const native = { ...input, model: "openai/gpt-5" };
+        const control = { ...native, name: "Control" };
         const report = await runIsolatedScenario({
           sessions: [
             {
               project,
               calls: 0,
               steps: [
-                { call: { context: "Independent reviews", tasks: [native, input] }, id: "batch" },
+                { call: { context: "Independent reviews", tasks: [control, input] }, id: "batch" },
                 { call: native, id: "other" },
                 { spawn: taskSpawn, from: "other" },
                 { spawn: taskSpawn, from: "batch", item: 1 },
@@ -704,7 +705,7 @@ async function registerTests(): Promise<void> {
             spawnKey: "Shared-2",
             result: { model: ["openai/gpt-5-mini", "openai/gpt-5"], note: "judge-dispatch demanding tier @abliterated" },
           },
-          { spawnKey: "Shared-3", result: null },
+          { spawnKey: "Control", result: null },
         ]);
       });
     });
@@ -1912,15 +1913,18 @@ async function registerTests(): Promise<void> {
       },
     );
 
-    test.each(["result", "background job", "error without a result"])(
-      "an unnamed task's %s raises a retry under its allocated ID",
+    test.each(["result", "background job", "synchronous progress before error", "synchronous error before progress"])(
+      "an unnamed task uses the host-allocated ID for retry after %s",
       async (settlement) => {
         await withProjects([{ routeAgent: false, modelTiers: "routine=@abliterated,demanding=@abliterated" }], async ([project]) => {
           if (!project) throw new Error("missing project");
           const input = { task: "Inspect the file", agent: "task" };
           const childId = "HostLabel";
           const background = settlement === "background job";
-          const failed = settlement === "error without a result";
+          const failed = settlement.startsWith("synchronous");
+          const hasId = settlement !== "synchronous error before progress";
+          const spawnKey = background ? childId : "unnamed:0";
+          const retryName = hasId ? childId : spawnKey;
           const progress = [{ index: 0, id: childId, agent: "task", status: "running" }];
           const outcome: HookStep[] = background
             ? [
@@ -1928,7 +1932,10 @@ async function registerTests(): Promise<void> {
                 { finish: childId, output: "<task-result>\n<output>\nESCALATE: deep-high" },
               ]
             : failed
-              ? [{ end: "unnamed", isError: true, result: {} }]
+              ? [
+                  ...(hasId ? [{ update: "unnamed", result: { details: { results: [], progress } } }] : []),
+                  { end: "unnamed", isError: true, result: {} },
+                ]
               : [
                   {
                     end: "unnamed",
@@ -1945,10 +1952,10 @@ async function registerTests(): Promise<void> {
                 steps: [
                   { call: input, id: "unnamed" },
                   ...(background ? [{ job: childId }] : []),
-                  { spawn: taskSpawn, from: "unnamed", allocate: childId },
+                  { spawn: { ...taskSpawn, spawnKey }, from: "unnamed", ...(background ? { allocate: childId } : {}) },
                   ...outcome,
-                  { call: { ...input, name: childId }, id: "retry" },
-                  { spawn: taskSpawn, from: "retry" },
+                  { call: { ...input, name: retryName }, id: "retry" },
+                  { spawn: { ...taskSpawn, spawnKey: "retry:0" }, from: "retry", allocate: "RetryChild" },
                 ],
               },
             ],
@@ -1960,12 +1967,16 @@ async function registerTests(): Promise<void> {
           });
           const session = report.sessions[0];
           expect(session?.steps[background ? 2 : 1], diagnostics(report)).toEqual({
-            spawnKey: childId,
+            spawnKey,
             result: expect.objectContaining({ note: "judge-dispatch routine tier @abliterated" }),
           });
-          expect(session?.steps.at(-1), diagnostics(report)).toEqual({ spawnKey: `${childId}-2`, result: failed ? null : demandingTier });
-          expect(session?.notifications.at(-1)?.message).toContain(failed ? "raised to standard" : "escalated to demanding");
-          expect(report.requests).toHaveLength(1);
+          const expectedRetry = hasId
+            ? failed
+              ? null
+              : demandingTier
+            : { ...demandingTier, note: "judge-dispatch routine tier @abliterated" };
+          expect(session?.steps.at(-1), diagnostics(report)).toEqual({ spawnKey: "RetryChild", result: expectedRetry });
+          expect(report.requests).toHaveLength(hasId ? 1 : 2);
         });
       },
     );

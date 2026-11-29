@@ -353,6 +353,9 @@ export function isWorkflowOwnedAgent(name: string): boolean {
   return name.startsWith(RESERVED_AGENT_PREFIX) || Object.hasOwn(RESERVED_AGENT_NAMES, name);
 }
 
+// OMP 19.3.0 tools/registry.ts, buildBuiltinToolPlan: child sessions need an explicit list for these tools.
+const EXPLICIT_SUBAGENT_TOOLS: Record<string, true> = { checkpoint: true, rewind: true, manage_skill: true, learn: true };
+
 /** Candidates consistent with the requested authority, or undefined when access is unresolved. */
 export function routableCandidates<T extends Pick<RoutingCandidate, "name" | "readOnly" | "hasSpawnGrant" | "taggedModel" | "tools">>(
   requestedAgent: string | undefined,
@@ -361,12 +364,15 @@ export function routableCandidates<T extends Pick<RoutingCandidate, "name" | "re
   if (!requestedAgent || isWorkflowOwnedAgent(requestedAgent)) return undefined;
   const requested = candidates.find((candidate) => candidate.name === requestedAgent);
   if (!requested || requested.taggedModel) return undefined;
+  const requestedTools = requested.tools;
+  const needsExplicitTools = requestedTools?.some((tool) => Object.hasOwn(EXPLICIT_SUBAGENT_TOOLS, tool));
   return candidates.filter((candidate) => {
     if (candidate === requested) return true;
     if (candidate.taggedModel || isWorkflowOwnedAgent(candidate.name)) return false;
     if (requested.readOnly && (!candidate.readOnly || candidate.hasSpawnGrant)) return false;
+    if (requestedTools === undefined) return true;
     const tools = candidate.tools;
-    return requested.tools === undefined || tools === undefined || requested.tools.every((tool) => tools.includes(tool));
+    return tools === undefined ? !needsExplicitTools : requestedTools.every((tool) => tools.includes(tool));
   });
 }
 
