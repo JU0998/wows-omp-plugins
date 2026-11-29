@@ -29,6 +29,7 @@ export interface RoutingCandidate {
   source: string;
   readOnly: boolean;
   hasSpawnGrant: boolean;
+  tools?: readonly string[];
   taggedModel?: boolean;
   /** Expanded model selectors the agent spawns with, in attempt order. */
   patterns: readonly string[];
@@ -88,8 +89,6 @@ export interface TierChoice {
 export interface RouteChoice {
   agent?: string;
   agentConfidence?: number;
-  /** Spawn label to write when the call has none, so the spawn hook can find this route's decision. */
-  name?: string;
   /** The difficulty acted on: a confident judgment, or one forced by an escalation. */
   difficulty?: TaskDifficulty;
   difficultyConfidence?: number;
@@ -307,14 +306,8 @@ export function parseTaskInput(input: unknown): ParsedTaskRoute[] | undefined {
 }
 
 function rewriteTaskItem(item: Record<string, unknown>, route: ParsedTaskRoute, choice: RouteChoice | undefined): Record<string, unknown> {
-  const agentChanged = choice?.agent !== undefined && choice.agent !== route.requestedAgent && choice.agent !== item.agent;
-  const nameAdded = choice?.name !== undefined && optionalNonEmptyString(item.name) === undefined;
-  if (!agentChanged && !nameAdded) return item;
-  return {
-    ...item,
-    ...(agentChanged ? { agent: choice.agent } : {}),
-    ...(nameAdded ? { name: choice.name } : {}),
-  };
+  const agent = choice?.agent;
+  return agent !== undefined && agent !== route.requestedAgent && agent !== item.agent ? { ...item, agent } : item;
 }
 
 export function rewriteTaskRoutes(
@@ -361,19 +354,20 @@ export function isWorkflowOwnedAgent(name: string): boolean {
 }
 
 /** Candidates consistent with the requested authority, or undefined when access is unresolved. */
-export function routableCandidates<T extends Pick<RoutingCandidate, "name" | "readOnly" | "hasSpawnGrant" | "taggedModel">>(
+export function routableCandidates<T extends Pick<RoutingCandidate, "name" | "readOnly" | "hasSpawnGrant" | "taggedModel" | "tools">>(
   requestedAgent: string | undefined,
   candidates: readonly T[],
 ): T[] | undefined {
   if (!requestedAgent || isWorkflowOwnedAgent(requestedAgent)) return undefined;
   const requested = candidates.find((candidate) => candidate.name === requestedAgent);
   if (!requested || requested.taggedModel) return undefined;
-  return candidates.filter(
-    (candidate) =>
-      !candidate.taggedModel &&
-      !isWorkflowOwnedAgent(candidate.name) &&
-      (candidate === requested || !requested.readOnly || (candidate.readOnly && !candidate.hasSpawnGrant)),
-  );
+  return candidates.filter((candidate) => {
+    if (candidate === requested) return true;
+    if (candidate.taggedModel || isWorkflowOwnedAgent(candidate.name)) return false;
+    if (requested.readOnly && (!candidate.readOnly || candidate.hasSpawnGrant)) return false;
+    const tools = candidate.tools;
+    return requested.tools === undefined || tools === undefined || requested.tools.every((tool) => tools.includes(tool));
+  });
 }
 
 /** Accept only a legal, sufficiently confident answer from a native judgment transport. */
@@ -391,9 +385,7 @@ export interface DispatchedTaskItem {
   name?: string;
   observesOutcome?: boolean;
   route?: PendingSpawnRoute;
-  ambiguousSpawn?: boolean;
   allocatedId?: string;
-  spawnKey?: string;
   lowered?: boolean;
   background?: boolean;
 }
@@ -411,33 +403,3 @@ export type PendingSpawnRoute =
   | (PendingSpawnBase & { kind: "tier"; patterns: string[] })
   /** Give the primary selector this thinking level, recomputed at spawn from the agent's own `thinkingLevel`. */
   | (PendingSpawnBase & { kind: "thinking"; to: Effort; thinkingLevel?: ConfiguredThinkingLevel });
-
-const SPAWN_SUFFIX_PATTERN = /-(?:[2-9]|[1-9]\d+)$/;
-
-function matchesSpawnName(key: string, name: string): boolean {
-  const base = key.replace(SPAWN_SUFFIX_PATTERN, "");
-  return [name, ...(/^\d+$/.test(name) ? [`Agent${name}`] : [])].some(
-    (candidate) => key === candidate || base === candidate || key.endsWith(`.${candidate}`) || base.endsWith(`.${candidate}`),
-  );
-}
-
-export function isPendingSpawn(item: DispatchedTaskItem | undefined): item is DispatchedTaskItem {
-  return item !== undefined && item.spawnKey === undefined;
-}
-
-/** The hook has no call id or item index. An exact spelling can also be another item's allocated suffix. */
-export function takeSpawnItem(items: readonly (DispatchedTaskItem | undefined)[], spawnKey: string): DispatchedTaskItem | undefined {
-  const matches = items.filter(
-    (item): item is DispatchedTaskItem =>
-      isPendingSpawn(item) &&
-      (item.allocatedId !== undefined ? item.allocatedId === spawnKey : !item.name || matchesSpawnName(spawnKey.trim(), item.name)),
-  );
-  if (matches.length !== 1) {
-    for (const item of matches) item.ambiguousSpawn = true;
-    return undefined;
-  }
-  const item = matches[0];
-  if (!item) return undefined;
-  item.spawnKey = spawnKey;
-  return item.ambiguousSpawn ? undefined : item;
-}

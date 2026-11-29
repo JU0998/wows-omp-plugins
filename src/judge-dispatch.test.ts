@@ -17,7 +17,6 @@ import {
   routingDeadlineMs,
   serializeCandidate,
   type TaskDifficulty,
-  takeSpawnItem,
   thinkingStep,
   tierFor,
 } from "../plugins/judge-dispatch/src/routing.ts";
@@ -53,19 +52,6 @@ describe("task input routing", () => {
     expect(input.agent).toBe("task");
   });
 
-  test("a routing spawn name fills a missing name but never replaces the caller's", () => {
-    const unnamed = { agent: "task", task: "Rename a helper" };
-    const unnamedRoutes = parseTaskInput(unnamed);
-    if (!unnamedRoutes) throw new Error("expected valid flat task input");
-    expect(rewriteTaskRoutes(unnamed, unnamedRoutes, [{ name: "task-1a2b3c4d" }])).toEqual({ ...unnamed, name: "task-1a2b3c4d" });
-
-    const named = { ...unnamed, name: "Rename" };
-    const namedRoutes = parseTaskInput(named);
-    if (!namedRoutes) throw new Error("expected valid flat task input");
-    expect(namedRoutes[0]?.name).toBe("Rename");
-    expect(rewriteTaskRoutes(named, namedRoutes, [{ name: "task-1a2b3c4d" }])).toBe(named);
-  });
-
   test("rewrites batch items independently without changing shared context or sibling fields", () => {
     const input = {
       context: "Shared release constraints",
@@ -83,11 +69,11 @@ describe("task input routing", () => {
       { solutionSpace: undefined, explicitEffort: true },
       { solutionSpace: "several designs open", explicitEffort: undefined },
     ]);
-    const rewritten = rewriteTaskRoutes(input, routes, [{ agent: "security-reviewer" }, undefined, { name: "task-1a2b3c4d" }]);
+    const rewritten = rewriteTaskRoutes(input, routes, [{ agent: "security-reviewer" }, undefined, { difficulty: "routine" }]);
 
     expect(rewritten).toEqual({
       ...input,
-      tasks: [{ ...input.tasks[0], agent: "security-reviewer" }, input.tasks[1], { ...input.tasks[2], name: "task-1a2b3c4d" }],
+      tasks: [{ ...input.tasks[0], agent: "security-reviewer" }, input.tasks[1], input.tasks[2]],
     });
     expect(input.tasks[0]?.agent).toBe("task");
     expect(input.tasks[2]).not.toHaveProperty("name");
@@ -260,6 +246,15 @@ describe("routing authority boundaries", () => {
     const withLibrarian = [...candidates, { name: "librarian", readOnly: true, hasSpawnGrant: false }];
     expect(routableCandidates("librarian", withLibrarian)?.map((candidate) => candidate.name)).toEqual(["scout", "reviewer", "librarian"]);
   });
+
+  test("an unrestricted request can still move to an agent with an explicit tool list", () => {
+    const unrestricted = { name: "task", readOnly: false, hasSpawnGrant: true };
+    const restricted = { name: "reviewer", readOnly: false, hasSpawnGrant: true, tools: ["read", "bash"] };
+    const alternative = { name: "sonic", readOnly: false, hasSpawnGrant: false };
+    const roster = [unrestricted, restricted, alternative];
+    expect(routableCandidates("task", roster)?.map(({ name }) => name)).toEqual(["task", "reviewer", "sonic"]);
+    expect(routableCandidates("reviewer", roster)?.map(({ name }) => name)).toEqual(["task", "reviewer", "sonic"]);
+  });
 });
 
 describe("routing decision acceptance", () => {
@@ -344,35 +339,6 @@ describe("thinking steps", () => {
     for (const baseline of ["auto", "inherit", "off", undefined]) expect(step(ladder, baseline, "demanding")).toBeUndefined();
     expect(step(model([]), "medium", "demanding")).toBeUndefined();
     expect(step(undefined, "medium", "demanding")).toBeUndefined();
-  });
-});
-
-describe("pending spawn routes", () => {
-  test("matches a prefixed and collision-suffixed host key once when its owner is unique", () => {
-    const item = { name: "Audit" };
-    expect(takeSpawnItem([item], "parent.Audit-2")).toBe(item);
-    expect(takeSpawnItem([item], "Audit")).toBeUndefined();
-  });
-
-  test("ambiguous items stay unrouted until their spawns have passed", () => {
-    const items = [{ name: "Plan" }, { name: "Plan" }, { name: "Plan-2" }];
-    expect(takeSpawnItem(items, "Plan")).toBeUndefined();
-    expect(takeSpawnItem(items, "Plan-2")).toBeUndefined();
-    expect(takeSpawnItem(items, "Plan-2-2")).toBeUndefined();
-  });
-
-  test("an unallocated unnamed item prevents a name-only override", () => {
-    const unnamed = {};
-    const named = { name: "SwiftFalcon" };
-    expect(takeSpawnItem([unnamed, named], "SwiftFalcon")).toBeUndefined();
-    expect(takeSpawnItem([named], "SwiftFalcon-2")).toBeUndefined();
-  });
-
-  test("exact IDs from host progress can distinguish same-name background items", () => {
-    const first = { name: "Audit", allocatedId: "parent.Audit" };
-    const second = { name: "Audit", allocatedId: "parent.Audit-2" };
-    expect(takeSpawnItem([first, second], "parent.Audit-2")).toBe(second);
-    expect(takeSpawnItem([first, second], "parent.Audit")).toBe(first);
   });
 });
 

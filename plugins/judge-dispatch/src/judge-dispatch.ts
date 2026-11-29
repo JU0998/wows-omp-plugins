@@ -26,7 +26,6 @@ import {
   acceptRoutingDecision,
   type DispatchedTaskItem,
   hasTier,
-  isPendingSpawn,
   isWorkflowOwnedAgent,
   type JudgeDispatchSettings,
   type ParsedTaskRoute,
@@ -44,7 +43,6 @@ import {
   serializeCandidate,
   TASK_DIFFICULTIES,
   type TaskDifficulty,
-  takeSpawnItem,
   thinkingStep,
   tierFor,
 } from "#src/routing.ts";
@@ -166,6 +164,7 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
       source: agent.source,
       readOnly: isReadOnlyAgent(agent),
       hasSpawnGrant: (agent.spawns?.length ?? 0) > 0,
+      tools: agent.tools,
       taggedModel: taggedModels.has(agent.name),
       patterns: resolveAgentModelSelection({
         settingsOverride: modelOverrides[agent.name],
@@ -301,7 +300,6 @@ async function judgeRoute(
 interface SessionRouting {
   escalations: EscalationMemo;
   dispatched: Map<string, TaskDispatch>;
-  lostPendingSpawn: boolean;
 }
 
 interface TaskDispatch {
@@ -317,18 +315,11 @@ function recordDispatch(routing: SessionRouting, toolCallId: string, input: Reco
     return name ? { name } : {};
   });
   const dispatch: TaskDispatch = { at: Date.now(), items };
-  const previous = routing.dispatched.get(toolCallId);
-  if (previous) routing.lostPendingSpawn ||= previous.items.some(isPendingSpawn);
   routing.dispatched.delete(toolCallId);
   routing.dispatched.set(toolCallId, dispatch);
   if (routing.dispatched.size > DISPATCH_RECORD_LIMIT) {
     const oldest = routing.dispatched.entries().next();
-    if (!oldest.done) {
-      const [id, evicted] = oldest.value;
-      // A forgotten item can still spawn under a name reused later in this session.
-      routing.lostPendingSpawn ||= evicted.items.some(isPendingSpawn);
-      routing.dispatched.delete(id);
-    }
+    if (!oldest.done) routing.dispatched.delete(oldest.value[0]);
   }
   return dispatch;
 }
@@ -386,7 +377,7 @@ function planRoute(
   outcome: RouteOutcome,
   config: JudgeDispatchSettings,
   candidates: readonly RoutingCandidate[],
-  queueSpawn: (name: string, spawn: PendingSpawnRoute) => void,
+  queueSpawn: (spawn: PendingSpawnRoute) => void,
   settings: Settings,
   ctx: ExtensionContext,
 ): RouteChoice | undefined {
@@ -403,7 +394,6 @@ function planRoute(
   if (!agent || !candidate) return choice;
 
   const primary = resolvePrimary(candidate.patterns, settings, ctx);
-  const name = route.name ?? `${agent}-${crypto.randomUUID().slice(0, 8)}`;
   const tier = tierFor(config.modelTiers, agent, difficulty);
   if (tier) {
     try {
@@ -414,7 +404,7 @@ function planRoute(
         resolved?.explicitThinkingLevel ? resolved.thinkingLevel : candidate.thinkingLevel;
       // Only a tier that resolves to the agent's own model at its own level changes nothing; then the thinking step may still apply.
       if (tierPrimary?.key !== primary?.key || level(tierPrimary) !== level(primary)) {
-        queueSpawn(name, {
+        queueSpawn({
           kind: "tier",
           agent,
           primary: primary?.key,
@@ -423,7 +413,6 @@ function planRoute(
           note: `judge-dispatch ${difficulty} tier ${model.target}`,
         });
         choice.model = { primary: primary?.key, tier };
-        if (!route.name) choice.name = name;
         return choice;
       }
     } catch (error) {
@@ -439,7 +428,7 @@ function planRoute(
     readHostSetting(settings, "task.maxEffort") as Effort,
   );
   if (!thinking) return choice;
-  queueSpawn(name, {
+  queueSpawn({
     kind: "thinking",
     agent,
     primary: primary.key,
@@ -449,7 +438,6 @@ function planRoute(
     note: `judge-dispatch ${difficulty} task: thinking ${thinking.from} → ${thinking.to}`,
   });
   choice.thinking = thinking;
-  if (!route.name) choice.name = name;
   return choice;
 }
 
@@ -458,7 +446,7 @@ function taskDetails(result: unknown): Partial<TaskToolDetails> | undefined {
 }
 
 function forgetFinishedDispatch(routing: SessionRouting, toolCallId: string, dispatch: TaskDispatch): void {
-  if (dispatch.ended && !dispatch.items.some((item) => item?.background || isPendingSpawn(item))) {
+  if (dispatch.ended && !dispatch.items.some((item) => item?.background || item?.route)) {
     routing.dispatched.delete(toolCallId);
   }
 }
@@ -502,10 +490,10 @@ function bindBackgroundJobs(
       forgetFinishedDispatch(routing, toolCallId, current);
       // Worker job managers return snapshots, so read the terminal row at settlement.
       const final = manager?.getJob(job.id) ?? job;
-      if (final.status === "running" || !currentItem.name || !currentItem.observesOutcome) return;
-      const lowered = currentItem.lowered === true && currentItem.spawnKey === childId;
+      if (final.status === "running" || !currentItem.observesOutcome) return;
+      const lowered = currentItem.lowered === true;
       routing.escalations.settle(
-        currentItem.name,
+        currentItem.name ?? childId,
         final.status !== "completed",
         taskResultOutput(final.resultText ?? final.errorText ?? ""),
         lowered,
@@ -524,16 +512,16 @@ function observeTaskOutcomes(
   const results = Array.isArray(details?.results) ? details.results : [];
   for (const result of results) {
     const item = dispatch.items[result.index];
-    if (!item?.name || !item.observesOutcome || item.background || isWorkflowOwnedAgent(result.agent)) continue;
+    if (!item?.observesOutcome || item.background || isWorkflowOwnedAgent(result.agent)) continue;
     const failed = result.aborted === true || result.exitCode !== 0 || result.error !== undefined;
-    routing.escalations.settle(item.name, failed, result.output, item.lowered === true);
+    routing.escalations.settle(item.name ?? result.id, failed, result.output, item.lowered === true);
   }
   if (!isError) return;
   const reported = new Set(results.map(({ index }) => index));
   for (const [index, item] of dispatch.items.entries()) {
-    if (item?.name && item.observesOutcome && item.lowered && !item.background && !reported.has(index)) {
-      routing.escalations.settle(item.name, true, "", true);
-    }
+    if (!item?.observesOutcome || !item.lowered || item.background || reported.has(index)) continue;
+    const name = item.name ?? item.allocatedId;
+    if (name !== undefined) routing.escalations.settle(name, true, "", true);
   }
 }
 
@@ -622,7 +610,7 @@ export default function judgeDispatch(pi: ExtensionAPI): void {
   const routingFor = (ctx: ExtensionContext): SessionRouting => {
     let routing = routingBySession.get(ctx.sessionManager);
     if (!routing) {
-      routing = { escalations: new EscalationMemo(), dispatched: new Map(), lostPendingSpawn: false };
+      routing = { escalations: new EscalationMemo(), dispatched: new Map() };
       routingBySession.set(ctx.sessionManager, routing);
     }
     return routing;
@@ -659,7 +647,7 @@ export default function judgeDispatch(pi: ExtensionAPI): void {
           : [],
       );
       for (const [index, item] of dispatch.items.entries()) {
-        if (!item?.background && !(isPendingSpawn(item) && item.allocatedId && queuedIds.has(item.allocatedId))) {
+        if (!item?.background && !(item?.route && item.allocatedId && queuedIds.has(item.allocatedId))) {
           dispatch.items[index] = undefined;
         }
       }
@@ -727,7 +715,7 @@ export default function judgeDispatch(pi: ExtensionAPI): void {
         };
         const outcomes = await Promise.all(judged.map((route) => routeOutcome(session, route, candidates, signal)));
         signal.throwIfAborted();
-        const pending = new Map<DispatchedTaskItem, { name: string; route: PendingSpawnRoute }>();
+        const pending = new Map<DispatchedTaskItem, PendingSpawnRoute>();
         const choices = judged.map((route, index) => {
           const outcome = outcomes[index] as RouteOutcome;
           const observesOutcome =
@@ -738,24 +726,21 @@ export default function judgeDispatch(pi: ExtensionAPI): void {
           const position = route.index ?? 0;
           const item = dispatch.items[position];
           if (item) item.observesOutcome = observesOutcome;
-          const choice = planRoute(
+          return planRoute(
             route,
             outcome,
             config,
             candidates,
-            (name, spawn) => {
-              if (item && !routing.lostPendingSpawn) pending.set(item, { name, route: spawn });
+            (spawn) => {
+              if (item) pending.set(item, spawn);
             },
             settings,
             ctx,
           );
-          if (!routing.lostPendingSpawn || !choice) return choice;
-          const { model: _model, thinking: _thinking, name: _name, ...agentOnly } = choice;
-          return agentOnly;
         });
         const rewritten = rewriteTaskRoutes(input, judged, choices);
         if (indicator) showRouteOutcomes(pi, ctx, judged, outcomes, choices);
-        for (const [item, spawn] of pending) Object.assign(item, spawn);
+        for (const [item, spawn] of pending) item.route = spawn;
         // Past the last abort check nothing can fail open any more, so the raised routes are the ones this call returns.
         for (const [index, route] of judged.entries()) {
           const outcome = outcomes[index];
@@ -776,16 +761,16 @@ export default function judgeDispatch(pi: ExtensionAPI): void {
   });
 
   pi.on("before_subagent_spawn", async (event, ctx) => {
-    if (event.invocationKind !== "task" || !event.spawnKey) return undefined;
+    const { parentToolCallId, itemIndex } = event;
+    if (event.invocationKind !== "task" || parentToolCallId === undefined || itemIndex === undefined) return undefined;
     try {
       const routing = routingFor(ctx);
-      if (routing.lostPendingSpawn || routing.dispatched.size === 0 || prometheusExecuting(ctx)) return undefined;
-      const item = takeSpawnItem(
-        [...routing.dispatched.values()].flatMap((dispatch) => dispatch.items),
-        event.spawnKey,
-      );
+      const item = routing.dispatched.get(parentToolCallId)?.items[itemIndex];
       const route = item?.route;
-      if (!item || !route || route.agent !== event.agent) return undefined;
+      if (!item || !route) return undefined;
+      item.route = undefined;
+      item.allocatedId ??= event.spawnKey;
+      if (route.agent !== event.agent || prometheusExecuting(ctx)) return undefined;
       // The decision was made against the agent's selectors at `tool_call`; skip it if the host now starts elsewhere.
       const settings = scopedSettings(ctx);
       const primary = resolvePrimary(event.patterns, settings, ctx);

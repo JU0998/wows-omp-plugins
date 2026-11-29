@@ -47,7 +47,7 @@ By default the plugin only switches agent types. To let the difficulty rating ch
 
 ### Picking the right agent
 
-The judge looks at the task and the agents available in your session. It switches agents when another one fits clearly better. If the requested agent uses only read-only tools, its replacement must also use only read-only tools and have no permission to start subagents. The same rule applies when a task omits `agent` and OMP uses the default. Set `routeAgent` to `false` to turn off agent switching.
+The judge switches agents when another one clearly fits the task better. If the requested agent lists its tools, a replacement must offer all of them. For a read-only request, the replacement must also be read-only and unable to start subagents. These rules also apply when OMP uses the default agent. Set `routeAgent` to `false` to turn off agent switching.
 
 The following tasks run with their requested agent, model and thinking level.
 
@@ -86,7 +86,7 @@ A tier uses its model role's fallback models if the first one is unavailable. Wh
 
 ### Retry or escalate a task
 
-Use the original name to retry a task, whether it ran in the foreground or in the background. The plugin raises the next attempt in two cases.
+To retry a task, use its original name. If the task was unnamed, use the child ID that OMP shows. The plugin raises the next attempt in two cases, for both foreground and background tasks.
 
 - If a subagent's answer starts with the line `ESCALATE: deep-high`, the next attempt counts as `demanding`.
 - If a subagent fails on a route the plugin made easier (a `routine` tier or less thinking), the next attempt counts as `standard` and runs on the agent's own model and level.
@@ -154,7 +154,7 @@ Settings are read on every task, so changes apply right away. If a value is inva
 
 - Subagents started from `eval` scripts (`agent()`, `workpool()`) are not routed.
 - When the agent makes several `task` calls in one turn, OMP may show only the last status line.
-- Overlapping tasks with the same name may miss a model tier, thinking adjustment, or retry raise.
+- Two retries started at the same time under the same name can both use the same retry record.
 - If you edit an agent while judge-dispatch is routing a task, that task can start with the updated definition.
 - Retry and escalation records are lost when OMP restarts, and only a retry under the same name finds them.
 - The thinking step needs OMP to know which thinking levels a model supports. A model without that information keeps its level.

@@ -17,7 +17,7 @@ const HOST_KEY = ["host", "typesafe", "key"].join("-");
 
 /** One hook-level action, replayed in order after a session's other fields; each pushes one entry to `steps`. */
 type HookStep =
-  | { call: Record<string, unknown>; id: string; validate?: boolean; direct?: boolean; nameFrom?: string; captureInput?: boolean }
+  | { call: Record<string, unknown>; id: string; validate?: boolean; direct?: boolean; captureInput?: boolean }
   | { executeDirect: Record<string, unknown>; id: string }
   | { assistant: { id: string; args: Record<string, unknown> }[] }
   | { end: string; result: Record<string, unknown>; isError?: boolean }
@@ -93,8 +93,9 @@ interface ChildReport {
 
 type TestHandler = (event: Record<string, unknown>, ctx: ExtensionContext) => unknown | Promise<unknown>;
 
-/** Bundled OMP agents, so candidate discovery finds real definitions for both names. */
-const TASK_DESCRIPTION = "# Available Agents\n### scout\nRead-only investigator\n### task\nGeneral-purpose agent";
+/** Use bundled agents so discovery reads their real definitions. */
+const TASK_DESCRIPTION =
+  "# Available Agents\n### scout\nRead-only investigator\n### task\nGeneral-purpose agent\n### sonic\nMechanically scoped work";
 
 function startTypeSafeServer(scenario: ChildScenario, requests: RecordedRequest[]): { origin: string; stop(): void } {
   if (scenario.response === "network-error") return { origin: "http://127.0.0.1:1", stop() {} };
@@ -115,7 +116,7 @@ function startTypeSafeServer(scenario: ChildScenario, requests: RecordedRequest[
           const choices = Object.keys(question.criteria ?? {});
           const choice =
             (id === "agent"
-              ? choices.find((name) => name === (scenario.agentChoice ?? "scout"))
+              ? choices.find((name) => name === (scenario.agentChoice ?? "sonic"))
               : (choices.find((name) => name === scenario.difficultyChoice) ?? choices.at(-1))) ??
             choices[0] ??
             "";
@@ -317,11 +318,8 @@ async function executeChildScenario(scenario: ChildScenario): Promise<ChildRepor
       const dispatchedNames = new Map<string, unknown[]>();
       for (const step of session.steps ?? []) {
         if ("call" in step) {
-          const name = step.nameFrom === undefined ? undefined : dispatchedNames.get(step.nameFrom)?.[0];
-          if (step.nameFrom !== undefined && typeof name !== "string") throw new Error(`call ${step.nameFrom} dispatched no name`);
-          const args = typeof name === "string" ? { ...step.call, name } : step.call;
           if (step.validate && !taskTool) throw new Error("validation requires a native task tool");
-          const { input, result } = await interceptCall(step.id, args, step.validate ? taskTool : undefined, step.direct);
+          const { input, result } = await interceptCall(step.id, step.call, step.validate ? taskTool : undefined, step.direct);
           const sent =
             result && typeof result === "object" && "input" in result && result.input && typeof result.input === "object"
               ? result.input
@@ -377,11 +375,17 @@ async function executeChildScenario(scenario: ChildScenario): Promise<ChildRepor
           report.steps.push(handlers.has(update.type) ? await onlyHandler(update.type)(update, context) : null);
         } else if ("spawn" in step) {
           const dispatched = step.from === undefined ? undefined : dispatchedNames.get(step.from)?.[step.item ?? 0];
-          if (step.from !== undefined && typeof dispatched !== "string") throw new Error(`call ${step.from} dispatched no item name`);
           const allocated = step.allocate ?? (typeof dispatched === "string" ? dispatched.trim() : undefined);
           const spawnKey = allocated === undefined ? step.spawn.spawnKey : await outputManager.allocate(allocated);
           const result = await onlyHandler("before_subagent_spawn")(
-            { type: "before_subagent_spawn", invocationKind: "task", ...step.spawn, spawnKey },
+            {
+              type: "before_subagent_spawn",
+              invocationKind: "task",
+              parentToolCallId: step.from,
+              itemIndex: step.item ?? 0,
+              ...step.spawn,
+              spawnKey,
+            },
             context,
           );
           report.steps.push({ spawnKey, result: result ?? null });
@@ -497,6 +501,8 @@ async function registerTests(): Promise<void> {
   setDefaultTimeout(30_000);
   const reviewTask = (name: string, agent: string) => ({ task: `Review ${name}`, agent, name });
   const taskSpawn = { agent: "task", modelRole: "task", patterns: ["openai/gpt-5"] };
+  const sonicSpawn = { agent: "sonic", patterns: ["openai/gpt-5"] };
+  const demandingTier = { model: ["openai/gpt-5-mini", "openai/gpt-5"], note: "judge-dispatch demanding tier @abliterated" };
 
   describe.serial("judge-dispatch through the host judge role", () => {
     test("a native judge that is not Jev routes task calls and journals usage", async () => {
@@ -508,10 +514,25 @@ async function registerTests(): Promise<void> {
         });
 
         expect(report.requests.map((request) => request.authorization)).toEqual([`Bearer ${HOST_KEY}`]);
-        expect(report.sessions[0]?.results).toEqual([{ input: { task: "Implement the requested repository change", agent: "scout" } }]);
+        expect(report.sessions[0]?.results).toEqual([{ input: { task: "Implement the requested repository change", agent: "sonic" } }]);
         expect(report.sessions[0]?.usage).toEqual([expect.objectContaining({ purpose: "judge-dispatch" })]);
-        expect(report.sessions[0]?.notifications).toEqual([{ message: "judge-dispatch  task → scout (0.99)", level: "info" }]);
+        expect(report.sessions[0]?.notifications).toEqual([{ message: "judge-dispatch  task → sonic (0.99)", level: "info" }]);
         expect(diagnostics(report)).not.toContain(HOST_KEY);
+      });
+    });
+
+    test("a reviewer request cannot route to a scout that lacks its declared tools", async () => {
+      await withProjects([{}], async ([project]) => {
+        if (!project) throw new Error("missing project");
+        const input = { agent: "reviewer", task: "Run the scoped check and review its output" };
+        const report = await runIsolatedScenario({
+          sessions: [{ project, calls: 1, inputs: [input], description: "# Available Agents\n- `reviewer`\n- `scout`" }],
+          response: "success",
+          agentChoice: "scout",
+          hostKey: HOST_KEY,
+        });
+        expect(report.sessions[0]?.results, diagnostics(report)).toEqual([null]);
+        expect(report.requests).toEqual([]);
       });
     });
 
@@ -529,7 +550,7 @@ async function registerTests(): Promise<void> {
         expect(report.sessions[0]?.results, diagnostics(report)).toEqual([null]);
         expect(report.sessions[0]?.usage).toEqual([]);
         expect(report.sessions[0]?.costSpent).toBe(1);
-        expect(report.sessions[1]?.results).toEqual([{ input: { task: "Implement the requested repository change", agent: "scout" } }]);
+        expect(report.sessions[1]?.results).toEqual([{ input: { task: "Implement the requested repository change", agent: "sonic" } }]);
         expect(report.sessions[1]?.usage).toEqual([expect.objectContaining({ purpose: "judge-dispatch" })]);
         const billed = report.sessions[1]?.usage[0] as { usage: { cost: { total: number } } };
         expect(report.sessions[1]?.costSpent).toBe(billed.usage.cost.total);
@@ -540,7 +561,6 @@ async function registerTests(): Promise<void> {
       const staged = { name: "Staged", agent: "task", steps: ["Read the module", "Change it"] };
       const inline = reviewTask("Inline", "task");
       const input = { context: "shared", tasks: [staged, inline] };
-      const scoutSpawn = { agent: "scout", patterns: ["openai/gpt-5"] };
       const raised = { model: ["openai/gpt-5:high"], note: "judge-dispatch demanding task: thinking medium → high" };
       await withProjects([{ judgeEffort: true }], async ([project]) => {
         const report = await runIsolatedScenario({
@@ -550,22 +570,22 @@ async function registerTests(): Promise<void> {
               calls: 0,
               steps: [
                 { call: input, id: "mixed" },
-                { spawn: scoutSpawn, from: "mixed", item: 0 },
-                { spawn: scoutSpawn, from: "mixed", item: 1 },
+                { spawn: sonicSpawn, from: "mixed", item: 0 },
+                { spawn: sonicSpawn, from: "mixed", item: 1 },
               ],
             },
           ],
           response: "success",
           hostKey: HOST_KEY,
-          agentModels: { task: ["openai/gpt-5"], scout: ["openai/gpt-5"] },
+          agentModels: { task: ["openai/gpt-5"], sonic: ["openai/gpt-5"] },
         });
         expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([
           {
             input: {
               ...input,
               tasks: [
-                { ...staged, agent: "scout" },
-                { ...inline, agent: "scout" },
+                { ...staged, agent: "sonic" },
+                { ...inline, agent: "sonic" },
               ],
             },
           },
@@ -596,19 +616,19 @@ async function registerTests(): Promise<void> {
                 { call: batch, id: "batch" },
                 { spawn: { ...taskSpawn, patterns: ["openai/gpt-5:low"] }, from: "batch", item: 0 },
                 { spawn: { ...taskSpawn, patterns: ["openai/gpt-5:high"] }, from: "batch", item: 1 },
-                { spawn: { agent: "scout", patterns: ["openai/gpt-5"] }, from: "batch", item: 2 },
+                { spawn: sonicSpawn, from: "batch", item: 2 },
               ],
             },
           ],
           response: "success",
           hostKey: HOST_KEY,
           explicitRole: true,
-          agentModels: { task: ["openai/gpt-5"], scout: ["openai/gpt-5"] },
+          agentModels: { task: ["openai/gpt-5"], sonic: ["openai/gpt-5"] },
         });
         expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([
           null,
           { spawnKey: "Native", result: null },
-          { input: { ...batch, tasks: [native, effort, { ...inline, agent: "scout" }] } },
+          { input: { ...batch, tasks: [native, effort, { ...inline, agent: "sonic" }] } },
           { spawnKey: "Native-2", result: null },
           { spawnKey: "Effort", result: null },
           {
@@ -646,13 +666,50 @@ async function registerTests(): Promise<void> {
           null,
           null,
           { spawnKey: "Shared", result: null },
-          { spawnKey: "Shared-2", result: null },
+          { spawnKey: "Shared-2", result: demandingTier },
         ]);
         expect(report.requests).toHaveLength(1);
       });
     });
 
-    test("a call with an unresolved default still counts toward overlapping name ambiguity", async () => {
+    test("same-named items get their own spawn routes by call ID and item index", async () => {
+      await withProjects([{ routeAgent: false, modelTiers: "demanding=@abliterated" }], async ([project]) => {
+        if (!project) throw new Error("missing project");
+        const input = reviewTask("Shared", "task");
+        const native = { ...input, model: "openai/gpt-5" };
+        const report = await runIsolatedScenario({
+          sessions: [
+            {
+              project,
+              calls: 0,
+              steps: [
+                { call: { context: "Independent reviews", tasks: [native, input] }, id: "batch" },
+                { call: native, id: "other" },
+                { spawn: taskSpawn, from: "other" },
+                { spawn: taskSpawn, from: "batch", item: 1 },
+                { spawn: taskSpawn, from: "batch", item: 0 },
+              ],
+            },
+          ],
+          response: "success",
+          hostKey: HOST_KEY,
+          explicitRole: true,
+          agentModels: { task: ["openai/gpt-5"] },
+        });
+        expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([
+          null,
+          null,
+          { spawnKey: "Shared", result: null },
+          {
+            spawnKey: "Shared-2",
+            result: { model: ["openai/gpt-5-mini", "openai/gpt-5"], note: "judge-dispatch demanding tier @abliterated" },
+          },
+          { spawnKey: "Shared-3", result: null },
+        ]);
+      });
+    });
+
+    test("an unresolved default leaves a same-named routed call independent", async () => {
       await withProjects([{ routeAgent: false, modelTiers: "demanding=@abliterated" }], async ([project]) => {
         if (!project) throw new Error("missing project");
         const input = reviewTask("Shared", "task");
@@ -673,12 +730,12 @@ async function registerTests(): Promise<void> {
           explicitRole: true,
           agentModels: { task: ["openai/gpt-5"] },
         });
-        expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([null, null, { spawnKey: "Shared", result: null }]);
+        expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([null, null, { spawnKey: "Shared", result: demandingTier }]);
         expect(report.requests).toHaveLength(1);
       });
     });
 
-    test("a direct SDK rejection without an execution-end event leaves the same name ambiguous", async () => {
+    test("a direct SDK rejection leaves a later same-named call eligible for its tier", async () => {
       await withProjects([{ routeAgent: false, modelTiers: "demanding=@abliterated" }], async ([project]) => {
         if (!project) throw new Error("missing project");
         const input = reviewTask("Shared", "task");
@@ -714,7 +771,7 @@ async function registerTests(): Promise<void> {
             details: expect.objectContaining({ results: [] }),
           }),
           null,
-          { spawnKey: "Shared", result: null },
+          { spawnKey: "Shared", result: demandingTier },
         ]);
         expect(report.requests).toHaveLength(2);
       });
@@ -756,7 +813,7 @@ async function registerTests(): Promise<void> {
         ).toBe(true);
         expect(session?.steps.slice(2, 4), diagnostics(report)).toEqual([
           { spawnKey: "Shared", result: null },
-          { spawnKey: "Shared-2", result: null },
+          { spawnKey: "Shared-2", result: demandingTier },
         ]);
         expect(session?.steps.at(-1)).toEqual({
           spawnKey: "Shared-3",
@@ -765,7 +822,7 @@ async function registerTests(): Promise<void> {
       });
     });
 
-    test("evicting a pending spawn disables overrides for that session", async () => {
+    test("eviction drops the oldest spawn route and preserves newer routes and unnamed tasks", async () => {
       await withProjects([{ routeAgent: false, modelTiers: "task.demanding=@abliterated", judgeEffort: true }], async ([project]) => {
         if (!project) throw new Error("missing project");
         const input = reviewTask("Shared", "task");
@@ -805,7 +862,7 @@ async function registerTests(): Promise<void> {
               steps: [
                 { call: input, id: "fresh" },
                 { spawn: taskSpawn, from: "fresh" },
-                { call: unnamed, id: "unnamed-fresh" },
+                { call: unnamed, id: "unnamed-fresh", captureInput: true },
               ],
             },
           ],
@@ -818,30 +875,22 @@ async function registerTests(): Promise<void> {
         expect(evicted?.steps.slice(-8, -1)).toEqual([
           { spawnKey: "Shared", result: null },
           null,
-          { spawnKey: "Shared-2", result: null },
-          { spawnKey: "Recent", result: null },
+          { spawnKey: "Shared-2", result: demandingTier },
+          { spawnKey: "Recent", result: demandingTier },
           null,
           null,
-          { spawnKey: "Shared-3", result: null },
+          { spawnKey: "Shared-3", result: demandingTier },
         ]);
         expect(fresh?.steps.at(-2)).toEqual({
           spawnKey: "Shared",
           result: expect.objectContaining({ note: "judge-dispatch demanding tier @abliterated" }),
         });
-        expect(fresh?.steps.at(-1)).toEqual({
-          input: {
-            context: unnamed.context,
-            tasks: [
-              { ...unnamed.tasks[0], name: expect.stringMatching(/^task-[0-9a-f]{8}$/) },
-              { ...unnamed.tasks[1], name: expect.stringMatching(/^scout-[0-9a-f]{8}$/) },
-            ],
-          },
-        });
+        expect(fresh?.steps.at(-1)).toEqual(unnamed);
         expect(fresh?.notifications.at(-1)?.message).toBe(
           "judge-dispatch  #1 task · model openai/gpt-5 → @abliterated (0.99) ; #2 scout · thinking medium → high (0.99)",
         );
         expect({ notice: evicted?.notifications.at(-1)?.message, input: evicted?.steps.at(-1) }).toEqual({
-          notice: "judge-dispatch  #1 task · difficulty demanding (0.99) ; #2 scout · difficulty demanding (0.99)",
+          notice: fresh?.notifications.at(-1)?.message,
           input: unnamed,
         });
         expect(report.requests).toHaveLength(9);
@@ -858,13 +907,13 @@ async function registerTests(): Promise<void> {
           response: "success",
           hostKey: HOST_KEY,
         });
-        const rewritten = { input: { task: "Implement the requested repository change", agent: "scout" } };
+        const rewritten = { input: { task: "Implement the requested repository change", agent: "sonic" } };
         const [visible, silent] = report.sessions;
 
         expect(visible?.results).toEqual([rewritten]);
         expect(visible?.working).toEqual(["judge-dispatch: routing 1 task…", null]);
         expect(visible?.notifications).toEqual([
-          { message: "judge-dispatch  task → scout (0.99) · difficulty demanding (0.99)", level: "info" },
+          { message: "judge-dispatch  task → sonic (0.99) · difficulty demanding (0.99)", level: "info" },
         ]);
         expect(visible?.modelView).toEqual(["other-plugin.note"]);
 
@@ -899,7 +948,7 @@ async function registerTests(): Promise<void> {
 
         const askedQuestions = report.requests.map((request) => Object.keys(JSON.parse(request.body).questions ?? {}));
         expect(askedQuestions).toEqual([["agent"], ["agent", "difficulty"]]);
-        expect(report.sessions[1]?.results).toEqual([{ input: { task: "Implement the requested repository change", agent: "scout" } }]);
+        expect(report.sessions[1]?.results).toEqual([{ input: { task: "Implement the requested repository change", agent: "sonic" } }]);
       });
     });
 
@@ -945,9 +994,8 @@ async function registerTests(): Promise<void> {
         name,
         ...extra,
       });
-      const scoutSpawn = { agent: "scout", patterns: ["openai/gpt-5"] };
       await withProjects([{ judgeEffort: true }], async ([project]) => {
-        // scout runs at its frontmatter level (medium); the task agent's selector carries its own level.
+        // Sonic runs at its definition's level (medium), while the task agent's selector carries its own level.
         const routed = await runIsolatedScenario({
           sessions: [
             {
@@ -955,37 +1003,37 @@ async function registerTests(): Promise<void> {
               calls: 0,
               steps: [
                 { call: named("Deep"), id: "deep" },
-                { spawn: scoutSpawn, from: "deep" },
+                { spawn: sonicSpawn, from: "deep" },
                 { call: named("Moved"), id: "moved" },
-                { spawn: { ...scoutSpawn, patterns: ["openai/gpt-5-mini"] }, from: "moved" },
+                { spawn: { ...sonicSpawn, patterns: ["openai/gpt-5-mini"] }, from: "moved" },
                 { call: named("Chosen", { effort: "lo" }), id: "chosen" },
-                { spawn: scoutSpawn, from: "chosen" },
+                { spawn: sonicSpawn, from: "chosen" },
                 { call: { task: "Implement Unnamed", agent: "task" }, id: "unnamed" },
-                { spawn: scoutSpawn, from: "unnamed" },
+                { spawn: { ...sonicSpawn, spawnKey: "HostLabel" }, from: "unnamed" },
               ],
             },
           ],
           response: "success",
           hostKey: HOST_KEY,
-          agentModels: { scout: ["openai/gpt-5"], task: ["openai/gpt-5:low"] },
+          agentModels: { sonic: ["openai/gpt-5"], task: ["openai/gpt-5:low"] },
         });
         const step = { model: ["openai/gpt-5:high"], note: "judge-dispatch demanding task: thinking medium → high" };
         expect(routed.sessions[0]?.steps, diagnostics(routed)).toEqual([
-          { input: { ...named("Deep"), agent: "scout" } },
+          { input: { ...named("Deep"), agent: "sonic" } },
           { spawnKey: "Deep", result: step },
-          { input: { ...named("Moved"), agent: "scout" } },
+          { input: { ...named("Moved"), agent: "sonic" } },
           { spawnKey: "Moved", result: null },
-          { input: { ...named("Chosen", { effort: "lo" }), agent: "scout" } },
+          { input: { ...named("Chosen", { effort: "lo" }), agent: "sonic" } },
           { spawnKey: "Chosen", result: null },
-          { input: { task: "Implement Unnamed", agent: "scout", name: expect.stringMatching(/^scout-[0-9a-f]{8}$/) } },
-          { spawnKey: expect.stringMatching(/^scout-[0-9a-f]{8}$/), result: step },
+          { input: { task: "Implement Unnamed", agent: "sonic" } },
+          { spawnKey: "HostLabel", result: step },
         ]);
         expect(routed.sessions[0]?.notifications.map((notice) => notice.message)).toEqual([
-          "judge-dispatch  task → scout (0.99) · thinking medium → high (0.99)",
-          "judge-dispatch  task → scout (0.99) · thinking medium → high (0.99)",
+          "judge-dispatch  task → sonic (0.99) · thinking medium → high (0.99)",
+          "judge-dispatch  task → sonic (0.99) · thinking medium → high (0.99)",
           // An explicit effort leaves nothing for a difficulty to change, so none is asked.
-          "judge-dispatch  task → scout (0.99)",
-          "judge-dispatch  task → scout (0.99) · thinking medium → high (0.99)",
+          "judge-dispatch  task → sonic (0.99)",
+          "judge-dispatch  task → sonic (0.99) · thinking medium → high (0.99)",
         ]);
 
         const kept = await runIsolatedScenario({
@@ -994,7 +1042,15 @@ async function registerTests(): Promise<void> {
               project: project as string,
               calls: 1,
               inputs: [named("Own")],
-              spawns: [{ agent: "task", spawnKey: "Own", patterns: ["gpt-5:low", "openai/gpt-5-mini"] }],
+              spawns: [
+                {
+                  ...taskSpawn,
+                  spawnKey: "Own",
+                  patterns: ["gpt-5:low", "openai/gpt-5-mini"],
+                  parentToolCallId: "host-judge-tool-0-0",
+                  itemIndex: 0,
+                },
+              ],
             },
           ],
           response: "success",
@@ -1029,9 +1085,9 @@ async function registerTests(): Promise<void> {
     test("model tiers swap the spawn model by difficulty, an agent's own tier first, and fail open", async () => {
       const tierSpawn = { model: ["openai/gpt-5-mini", "openai/gpt-5"], note: "judge-dispatch demanding tier @abliterated" };
       const projects = [
-        { judgeEffort: true, modelTiers: "demanding=@task,scout.demanding=@abliterated" },
+        { judgeEffort: true, modelTiers: "demanding=@task,sonic.demanding=@abliterated" },
         { modelTiers: "demanding=@missing-role" },
-        { modelTiers: "scout.demanding=@abliterated", minimumConfidence: 0.995 },
+        { modelTiers: "sonic.demanding=@abliterated", minimumConfidence: 0.995 },
       ];
       await withProjects(projects, async ([agentTier, missing, unsure]) => {
         const report = await runIsolatedScenario({
@@ -1041,7 +1097,7 @@ async function registerTests(): Promise<void> {
               calls: 0,
               steps: [
                 { call: reviewTask("Tiered", "task"), id: "tiered" },
-                { spawn: { agent: "scout", patterns: ["openai/gpt-5"] }, from: "tiered" },
+                { spawn: sonicSpawn, from: "tiered" },
               ],
             },
             { project: missing as string, calls: 1, inputs: [reviewTask("Missing", "task")] },
@@ -1050,19 +1106,19 @@ async function registerTests(): Promise<void> {
           response: "success",
           hostKey: HOST_KEY,
           explicitRole: true,
-          agentModels: { scout: ["openai/gpt-5"], task: ["openai/gpt-5"] },
+          agentModels: { sonic: ["openai/gpt-5"], task: ["openai/gpt-5"] },
         });
         const [tiered, failOpen, lowConfidence] = report.sessions;
         expect(tiered?.steps, diagnostics(report)).toEqual([
-          { input: { ...reviewTask("Tiered", "task"), agent: "scout" } },
+          { input: { ...reviewTask("Tiered", "task"), agent: "sonic" } },
           { spawnKey: "Tiered", result: tierSpawn },
         ]);
         expect(tiered?.notifications.map((notice) => notice.message)).toEqual([
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
         ]);
-        expect(failOpen?.results).toEqual([{ input: { ...reviewTask("Missing", "task"), agent: "scout" } }]);
+        expect(failOpen?.results).toEqual([{ input: { ...reviewTask("Missing", "task"), agent: "sonic" } }]);
         expect(failOpen?.notifications.map((notice) => notice.message)).toEqual([
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 kept (tier @missing-role: unknown model role missing-role) · difficulty demanding (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 kept (tier @missing-role: unknown model role missing-role) · difficulty demanding (0.99)",
         ]);
         expect(lowConfidence?.results).toEqual([null]);
         expect(lowConfidence?.notifications.map((notice) => notice.message)).toEqual(["judge-dispatch  task kept (no confident choice)"]);
@@ -1070,13 +1126,13 @@ async function registerTests(): Promise<void> {
     });
 
     test("an agent-specific tier asks difficulty only after the final agent can use it", async () => {
-      await withProjects([{ modelTiers: "scout.demanding=@abliterated" }], async ([project]) => {
+      await withProjects([{ modelTiers: "sonic.demanding=@abliterated" }], async ([project]) => {
         const scenario: ChildScenario = {
           sessions: [{ project: project as string, calls: 1 }],
           response: "success",
           hostKey: HOST_KEY,
           explicitRole: true,
-          agentModels: { task: ["openai/gpt-5"], scout: ["openai/gpt-5"] },
+          agentModels: { task: ["openai/gpt-5"], sonic: ["openai/gpt-5"] },
         };
         const kept = await runIsolatedScenario({ ...scenario, agentChoice: "task" });
         expect(kept.requests.map((request) => Object.keys(JSON.parse(request.body).questions))).toEqual([["agent"]]);
@@ -1085,7 +1141,7 @@ async function registerTests(): Promise<void> {
         const tiered = await runIsolatedScenario(scenario);
         expect(tiered.requests.map((request) => Object.keys(JSON.parse(request.body).questions))).toEqual([["agent"], ["difficulty"]]);
         expect(tiered.sessions[0]?.notifications.map((notice) => notice.message)).toEqual([
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
         ]);
       });
     });
@@ -1130,6 +1186,7 @@ async function registerTests(): Promise<void> {
         const description = [
           "# Available Agents",
           "- `task`: General-purpose agent",
+          "- `sonic`: Mechanically scoped work",
           "- `scout` (READ-ONLY; investigation only, no edits): Research",
           "- `security-reviewer` (READ-ONLY; investigation only, no edits): Security research",
           "# Other Section",
@@ -1146,13 +1203,11 @@ async function registerTests(): Promise<void> {
             },
           ],
           response: "success",
-          agentChoice: "security-reviewer",
+          agentChoice: "sonic",
           hostKey: HOST_KEY,
         });
 
-        expect(report.sessions[0]?.results).toEqual([
-          { input: { task: "Implement the requested repository change", agent: "security-reviewer" } },
-        ]);
+        expect(report.sessions[0]?.results).toEqual([{ input: { task: "Implement the requested repository change", agent: "sonic" } }]);
         expect(report.sessions[1]?.results).toEqual([null]);
         const requests = report.requests.map(
           (request) =>
@@ -1162,7 +1217,7 @@ async function registerTests(): Promise<void> {
             },
         );
         expect(requests.map((request) => request.state.candidates.map((candidate) => candidate.name))).toEqual([
-          ["task", "scout", "security-reviewer"],
+          ["task", "sonic", "scout", "security-reviewer"],
           ["scout"],
         ]);
         expect(requests.map((request) => Object.keys(request.questions))).toEqual([["agent"], ["difficulty"]]);
@@ -1191,9 +1246,9 @@ async function registerTests(): Promise<void> {
         const leaves = ["inspector", "scout"];
         const grants = Object.keys(policies);
         const roster = [...leaves, ...grants, "sonic", "task"];
-        const sources = [...leaves, ...grants, "sonic"];
+        const sources = ["inspector", ...grants, "sonic"];
         const parentSpawns = roster.join(",");
-        const probeSources = ["scout", "delegator"];
+        const probeSources = ["inspector", "delegator"];
         const probe = { parentSpawns, calls: probeSources.length, inputs: probeSources.map((agent) => reviewTask(agent, agent)) };
         const report = await runIsolatedScenario({
           sessions: [
@@ -1204,14 +1259,14 @@ async function registerTests(): Promise<void> {
           ],
           response: "success",
           hostKey: HOST_KEY,
-          agentChoice: "relay",
+          agentChoice: "task",
         });
         const choices = report.requests.map(({ body }) => {
           const { state } = JSON.parse(body);
           return { source: state.requestedAgent, candidates: state.candidates.map(({ name }: { name: string }) => name).sort() };
         });
         expect(choices, diagnostics(report)).toEqual([
-          ...leaves.map((source) => ({ source, candidates: leaves })),
+          { source: "inspector", candidates: leaves },
           ...grants.map((source) => ({ source, candidates: [...leaves, source].sort() })),
           { source: "sonic", candidates: roster.toSorted() },
           ...[leaves, leaves, [...leaves, "sonic"]].flatMap((candidates) =>
@@ -1221,7 +1276,7 @@ async function registerTests(): Promise<void> {
             })),
           ),
         ]);
-        expect(report.sessions[0]?.results.at(-1)).toEqual({ input: { ...reviewTask("sonic", "sonic"), agent: "relay" } });
+        expect(report.sessions[0]?.results.at(-1)).toEqual({ input: { ...reviewTask("sonic", "sonic"), agent: "task" } });
       });
     });
 
@@ -1284,6 +1339,7 @@ async function registerTests(): Promise<void> {
               description: TASK_DESCRIPTION,
               steps: [
                 { call: omitted, id: "unreadable", validate: true },
+                { spawn: { agent: "scout", patterns: ["openai/gpt-5"] }, from: "unreadable" },
                 { call: explicit, id: "written", validate: true },
                 { call: omitted, id: "direct", validate: true, direct: true },
                 { call: omitted, id: "really-absent", direct: true },
@@ -1295,24 +1351,9 @@ async function registerTests(): Promise<void> {
           explicitRole: true,
           agentModels: { scout: ["openai/gpt-5"] },
         });
-        expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([
-          { input: { ...explicit, name: expect.stringMatching(/^scout-[0-9a-f]{8}$/) } },
-        ]);
-        expect(report.sessions[1]?.steps).toEqual([
-          {
-            input: {
-              context: batch.context,
-              tasks: [
-                { ...explicit, name: expect.stringMatching(/^scout-[0-9a-f]{8}$/) },
-                { ...explicit, name: expect.stringMatching(/^scout-[0-9a-f]{8}$/) },
-              ],
-            },
-          },
-        ]);
-        expect(report.sessions[2]?.steps).toEqual([
-          ...Array.from({ length: 3 }, () => ({ input: { ...explicit, name: expect.stringMatching(/^scout-[0-9a-f]{8}$/) } })),
-          null,
-        ]);
+        expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([null]);
+        expect(report.sessions[1]?.steps).toEqual([null]);
+        expect(report.sessions[2]?.steps).toEqual([null, { result: demandingTier }, null, null, null]);
         expect(report.requests).toHaveLength(6);
       });
     });
@@ -1337,15 +1378,13 @@ async function registerTests(): Promise<void> {
           explicitRole: true,
           agentModels: { scout: ["openai/gpt-5"] },
         });
-        expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([
-          { input: { context, tasks: [{ ...task, name: expect.stringMatching(/^scout-[0-9a-f]{8}$/) }] } },
-        ]);
+        expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([null]);
         expect(JSON.parse(report.requests[0]?.body ?? "{}").state?.requestedAgent).toBe("scout");
       });
     });
 
     test("uses each validated agent when assistant tool-call IDs are duplicated", async () => {
-      await withProjects([{ modelTiers: "scout.demanding=@abliterated" }], async ([project]) => {
+      await withProjects([{ modelTiers: "demanding=@abliterated" }], async ([project]) => {
         if (!project) throw new Error("missing project");
         const first = { task: "Inspect the file", agent: "scout", solutionSpace: "Read only" };
         const second = { task: "Change the setting", solutionSpace: "Known change" };
@@ -1376,12 +1415,7 @@ async function registerTests(): Promise<void> {
           explicitRole: true,
           agentModels: { scout: ["openai/gpt-5"] },
         });
-        expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([
-          null,
-          { input: { ...first, name: expect.stringMatching(/^scout-[0-9a-f]{8}$/) } },
-          null,
-          null,
-        ]);
+        expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([null, null, null, null]);
         expect(report.requests.map(({ body }) => JSON.parse(body).state.requestedAgent)).toEqual(["scout", "task"]);
       });
     });
@@ -1521,7 +1555,7 @@ async function registerTests(): Promise<void> {
         });
         expect(report.requests).toHaveLength(1);
         expect(report.sessions[0]?.results).toEqual([null]);
-        expect(report.sessions[1]?.results).toEqual([{ input: { ...input, agent: "scout" } }]);
+        expect(report.sessions[1]?.results).toEqual([{ input: { ...input, agent: "sonic" } }]);
       });
     });
 
@@ -1554,7 +1588,6 @@ async function registerTests(): Promise<void> {
 
     test("an escalated or failed lowered child raises its next same-named dispatch once, keeping the requested agent", async () => {
       const fix = { task: "Fix the deadlock", agent: "task", name: "Fix" };
-      const scoutSpawn = { agent: "scout", patterns: ["openai/gpt-5"] };
       const childResult = (id: string, agent: string, output: string, failed = false, index = 0) => ({
         content: [{ type: "text", text: "<task-result>" }],
         details: {
@@ -1577,7 +1610,7 @@ async function registerTests(): Promise<void> {
         response: "success",
         hostKey: HOST_KEY,
         explicitRole: true,
-        agentModels: { task: ["openai/gpt-5"], scout: ["openai/gpt-5"] },
+        agentModels: { task: ["openai/gpt-5"], sonic: ["openai/gpt-5"] },
       };
 
       await withProjects([{ modelTiers: "demanding=@abliterated" }], async ([project]) => {
@@ -1589,8 +1622,8 @@ async function registerTests(): Promise<void> {
               calls: 0,
               steps: [
                 { call: fix, id: "first" },
-                { spawn: scoutSpawn, from: "first" },
-                { end: "first", result: childResult("Fix", "scout", "\nESCALATE: deep-high\nThe cause is still open.") },
+                { spawn: sonicSpawn, from: "first" },
+                { end: "first", result: childResult("Fix", "sonic", "\nESCALATE: deep-high\nThe cause is still open.") },
                 { call: fix, id: "escalated" },
                 { spawn: { agent: "task", patterns: ["openai/gpt-5"] }, from: "escalated" },
                 { call: fix, id: "again" },
@@ -1599,18 +1632,18 @@ async function registerTests(): Promise<void> {
           ],
         });
         expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([
-          { input: { ...fix, agent: "scout" } },
+          { input: { ...fix, agent: "sonic" } },
           { spawnKey: "Fix", result: tierSpawn("demanding") },
           null,
           null,
           { spawnKey: "Fix-2", result: tierSpawn("demanding") },
-          { input: { ...fix, agent: "scout" } },
+          { input: { ...fix, agent: "sonic" } },
         ]);
         expect(report.requests).toHaveLength(2);
         expect(report.sessions[0]?.notifications.map((notice) => notice.message)).toEqual([
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
           "judge-dispatch  task · escalated to demanding after ESCALATE: deep-high · model openai/gpt-5 → @abliterated",
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
         ]);
       });
 
@@ -1627,34 +1660,34 @@ async function registerTests(): Promise<void> {
               calls: 0,
               steps: [
                 { call: batch, id: "cheap" },
-                { spawn: { ...scoutSpawn, spawnKey: "Cheap" } },
+                { spawn: sonicSpawn, from: "cheap", item: 1 },
                 { call: cheap, id: "overlapping" },
-                { spawn: { ...scoutSpawn, spawnKey: "Cheap", patterns: [] } },
-                { end: "overlapping", result: childResult("Cheap", "scout", "Unchanged sibling failed.", true) },
+                { spawn: { ...sonicSpawn, patterns: [] }, from: "overlapping" },
+                { end: "overlapping", result: childResult("Cheap-2", "sonic", "Unchanged sibling failed.", true) },
                 { call: cheap, id: "ordinary-retry" },
-                { spawn: { ...scoutSpawn, spawnKey: "Cheap" } },
-                { end: "cheap", result: childResult("parent.Cheap-2", "scout", "Could not finish.", true, 1) },
+                { spawn: sonicSpawn, from: "ordinary-retry" },
+                { end: "cheap", result: childResult("Cheap", "sonic", "Could not finish.", true, 1) },
                 { call: cheap, id: "raised" },
               ],
             },
           ],
         });
         expect(report.sessions[0]?.steps, diagnostics(report)).toEqual([
-          { input: { ...batch, tasks: [plain, { ...cheap, agent: "scout" }] } },
+          { input: { ...batch, tasks: [plain, { ...cheap, agent: "sonic" }] } },
           { spawnKey: "Cheap", result: tierSpawn("routine") },
-          { input: { ...cheap, agent: "scout" } },
-          { spawnKey: "Cheap", result: null },
+          { input: { ...cheap, agent: "sonic" } },
+          { spawnKey: "Cheap-2", result: null },
           null,
-          { input: { ...cheap, agent: "scout" } },
-          { spawnKey: "Cheap", result: tierSpawn("routine") },
+          { input: { ...cheap, agent: "sonic" } },
+          { spawnKey: "Cheap-3", result: tierSpawn("routine") },
           null,
           null,
         ]);
         expect(report.requests).toHaveLength(3);
         expect(report.sessions[0]?.notifications.map((notice) => notice.message)).toEqual([
-          "judge-dispatch  #1 task kept (native model) ; #2 task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  #1 task kept (native model) ; #2 task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
           "judge-dispatch  task · raised to standard after a failed lowered run",
         ]);
       });
@@ -1669,7 +1702,7 @@ async function registerTests(): Promise<void> {
           totalDurationMs: 1,
           results: [
             {
-              ...{ index: 0, id: "Lane-1-2", agent: "scout", agentSource: "bundled", task: "", stderr: "", truncated: false },
+              ...{ index: 0, id: "Lane-1-2", agent: "sonic", agentSource: "bundled", task: "", stderr: "", truncated: false },
               ...{ output: "ESCALATE: deep-high", durationMs: 1, tokens: 0, requests: 1, exitCode: 0 },
             },
           ],
@@ -1693,16 +1726,16 @@ async function registerTests(): Promise<void> {
           response: "success",
           hostKey: HOST_KEY,
           explicitRole: true,
-          agentModels: { task: ["openai/gpt-5"], scout: ["openai/gpt-5"] },
+          agentModels: { task: ["openai/gpt-5"], sonic: ["openai/gpt-5"] },
         });
         // Lane-1, then Lane-2 and Lane are judged normally; only the retried Lane-1 is raised.
         expect(
           report.sessions[0]?.notifications.map((notice) => notice.message),
           diagnostics(report),
         ).toEqual([
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
           "judge-dispatch  task · escalated to demanding after ESCALATE: deep-high · model openai/gpt-5 → @abliterated",
         ]);
         // Only the retry under the escalated name skips the judge.
@@ -1718,7 +1751,7 @@ async function registerTests(): Promise<void> {
           totalDurationMs: 1,
           results: [
             {
-              ...{ index: 0, id: "Fix", agent: "scout", agentSource: "bundled", task: "", stderr: "", truncated: false },
+              ...{ index: 0, id: "Fix", agent: "sonic", agentSource: "bundled", task: "", stderr: "", truncated: false },
               ...{ output: "ESCALATE: deep-high", durationMs: 1, tokens: 0, requests: 1, exitCode: 0 },
             },
           ],
@@ -1744,17 +1777,17 @@ async function registerTests(): Promise<void> {
           response: "success",
           hostKey: HOST_KEY,
           explicitRole: true,
-          agentModels: { task: ["openai/gpt-5"], scout: ["openai/gpt-5"] },
+          agentModels: { task: ["openai/gpt-5"], sonic: ["openai/gpt-5"] },
         });
         expect(
           report.sessions[0]?.notifications.map((notice) => notice.message),
           diagnostics(report),
         ).toEqual([
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
           "judge-dispatch  metis kept (workflow-owned or unknown agent)",
           "judge-dispatch  unknown-agent kept (workflow-owned or unknown agent)",
           "judge-dispatch  task · escalated to demanding after ESCALATE: deep-high · model openai/gpt-5 → @abliterated",
-          "judge-dispatch  task → scout (0.99) · model openai/gpt-5 → @abliterated (0.99)",
+          "judge-dispatch  task → sonic (0.99) · model openai/gpt-5 → @abliterated (0.99)",
         ]);
       });
     });
@@ -1790,7 +1823,7 @@ async function registerTests(): Promise<void> {
       );
     });
 
-    test("overlapping names and allocation suffixes cannot take another item's tier or lowering", async () => {
+    test("allocation suffixes do not suppress another item's tier or retry raise", async () => {
       await withProjects([{ routeAgent: false, modelTiers: "routine=@abliterated" }], async ([project]) => {
         if (!project) throw new Error("missing project");
         const lane = reviewTask("Lane", "task");
@@ -1802,9 +1835,9 @@ async function registerTests(): Promise<void> {
               project,
               calls: 0,
               steps: [
-                { spawn: taskSpawn, allocate: "Lane" },
                 { call: lane, id: "base" },
                 { call: suffix, id: "suffix" },
+                { spawn: taskSpawn, allocate: "Lane" },
                 { spawn: taskSpawn, from: "base" },
                 { spawn: taskSpawn, from: "suffix" },
                 { end: "base", result: failed },
@@ -1820,15 +1853,15 @@ async function registerTests(): Promise<void> {
           difficultyChoice: "routine",
           agentModels: { task: ["openai/gpt-5"] },
         });
-        expect(report.sessions[0]?.steps.slice(3, 5), diagnostics(report)).toEqual([
-          { spawnKey: "Lane-2", result: null },
-          { spawnKey: "Lane-2-2", result: null },
+        const lowered = expect.objectContaining({ note: "judge-dispatch routine tier @abliterated" });
+        expect(report.sessions[0]?.steps.slice(2, 5), diagnostics(report)).toEqual([
+          { spawnKey: "Lane", result: null },
+          { spawnKey: "Lane-2", result: lowered },
+          { spawnKey: "Lane-2-2", result: lowered },
         ]);
-        expect(report.sessions[0]?.steps.at(-1)).toEqual({
-          spawnKey: "Lane-3",
-          result: expect.objectContaining({ note: "judge-dispatch routine tier @abliterated" }),
-        });
-        expect(report.requests).toHaveLength(3);
+        expect(report.sessions[0]?.steps.at(-1)).toEqual({ spawnKey: "Lane-3", result: null });
+        expect(report.sessions[0]?.notifications.at(-1)?.message).toContain("raised to standard");
+        expect(report.requests).toHaveLength(2);
       });
     });
 
@@ -1879,39 +1912,63 @@ async function registerTests(): Promise<void> {
       },
     );
 
-    test("a failed routine spawn raises a retry under its plugin-generated name", async () => {
-      await withProjects([{ routeAgent: false, modelTiers: "routine=@abliterated" }], async ([project]) => {
-        if (!project) throw new Error("missing project");
-        const input = { task: "Inspect the file", agent: "task" };
-        const report = await runIsolatedScenario({
-          sessions: [
-            {
-              project,
-              calls: 0,
-              steps: [
-                { call: input, id: "unnamed" },
-                { spawn: taskSpawn, from: "unnamed" },
-                {
-                  end: "unnamed",
-                  result: { details: { results: [{ index: 0, agent: "task", id: "Child", exitCode: 1, output: "Failed." }] } },
-                },
-                { call: input, id: "retry", nameFrom: "unnamed" },
-              ],
-            },
-          ],
-          response: "success",
-          hostKey: HOST_KEY,
-          explicitRole: true,
-          difficultyChoice: "routine",
-          agentModels: { task: ["openai/gpt-5"] },
+    test.each(["result", "background job", "error without a result"])(
+      "an unnamed task's %s raises a retry under its allocated ID",
+      async (settlement) => {
+        await withProjects([{ routeAgent: false, modelTiers: "routine=@abliterated,demanding=@abliterated" }], async ([project]) => {
+          if (!project) throw new Error("missing project");
+          const input = { task: "Inspect the file", agent: "task" };
+          const childId = "HostLabel";
+          const background = settlement === "background job";
+          const failed = settlement === "error without a result";
+          const progress = [{ index: 0, id: childId, agent: "task", status: "running" }];
+          const outcome: HookStep[] = background
+            ? [
+                { end: "unnamed", result: { details: { results: [], progress, async: { jobId: childId, state: "running" } } } },
+                { finish: childId, output: "<task-result>\n<output>\nESCALATE: deep-high" },
+              ]
+            : failed
+              ? [{ end: "unnamed", isError: true, result: {} }]
+              : [
+                  {
+                    end: "unnamed",
+                    result: {
+                      details: { results: [{ index: 0, agent: "task", id: childId, exitCode: 0, output: "ESCALATE: deep-high" }] },
+                    },
+                  },
+                ];
+          const report = await runIsolatedScenario({
+            sessions: [
+              {
+                project,
+                calls: 0,
+                steps: [
+                  { call: input, id: "unnamed" },
+                  ...(background ? [{ job: childId }] : []),
+                  { spawn: taskSpawn, from: "unnamed", allocate: childId },
+                  ...outcome,
+                  { call: { ...input, name: childId }, id: "retry" },
+                  { spawn: taskSpawn, from: "retry" },
+                ],
+              },
+            ],
+            response: "success",
+            hostKey: HOST_KEY,
+            explicitRole: true,
+            difficultyChoice: "routine",
+            agentModels: { task: ["openai/gpt-5"] },
+          });
+          const session = report.sessions[0];
+          expect(session?.steps[background ? 2 : 1], diagnostics(report)).toEqual({
+            spawnKey: childId,
+            result: expect.objectContaining({ note: "judge-dispatch routine tier @abliterated" }),
+          });
+          expect(session?.steps.at(-1), diagnostics(report)).toEqual({ spawnKey: `${childId}-2`, result: failed ? null : demandingTier });
+          expect(session?.notifications.at(-1)?.message).toContain(failed ? "raised to standard" : "escalated to demanding");
+          expect(report.requests).toHaveLength(1);
         });
-        expect(report.sessions[0]?.steps[0]).toEqual({ input: { ...input, name: expect.stringMatching(/^task-[0-9a-f]{8}$/) } });
-        expect(report.sessions[0]?.notifications.at(-1)?.message, diagnostics(report)).toBe(
-          "judge-dispatch  task · raised to standard after a failed lowered run",
-        );
-        expect(report.requests).toHaveLength(1);
-      });
-    });
+      },
+    );
 
     test("a background failure survives job expiry before its blocking sibling returns", async () => {
       await withProjects([{ routeAgent: false, modelTiers: "task.routine=@abliterated" }], async ([project]) => {
@@ -1966,7 +2023,7 @@ async function registerTests(): Promise<void> {
           const pending = {
             details: {
               results: [],
-              progress: [{ index: 0, id: "Fix", agent: "scout", status: "running" }],
+              progress: [{ index: 0, id: "Fix", agent: "sonic", status: "running" }],
               async: { state: "running", jobId: "Fix", type: "task" },
             },
           };
@@ -1978,7 +2035,7 @@ async function registerTests(): Promise<void> {
                 { call: input, id: "first" },
                 { job: "Fix", ...(index === 2 ? { owner: "another-session" } : {}) },
                 { end: "first", result: pending },
-                { spawn: { agent: "scout", patterns: ["openai/gpt-5"] }, from: "first" },
+                { spawn: sonicSpawn, from: "first" },
                 {
                   finish: "Fix",
                   failed: index === 1,
@@ -1994,7 +2051,7 @@ async function registerTests(): Promise<void> {
             hostKey: HOST_KEY,
             explicitRole: true,
             difficultyChoice: "routine",
-            agentModels: { task: ["openai/gpt-5"], scout: ["openai/gpt-5"] },
+            agentModels: { task: ["openai/gpt-5"], sonic: ["openai/gpt-5"] },
           });
           expect(report.requests).toHaveLength(4);
           expect(report.sessions[0]?.steps.at(-1), diagnostics(report)).toBeNull();
@@ -2005,7 +2062,7 @@ async function registerTests(): Promise<void> {
           expect(report.sessions[1]?.notifications.at(-1)?.message).toBe(
             "judge-dispatch  task · raised to standard after a failed lowered run",
           );
-          expect(report.sessions[2]?.steps.at(-1), diagnostics(report)).toEqual({ input: { ...input, agent: "scout" } });
+          expect(report.sessions[2]?.steps.at(-1), diagnostics(report)).toEqual({ input: { ...input, agent: "sonic" } });
         },
       );
     });
@@ -2022,8 +2079,8 @@ async function registerTests(): Promise<void> {
         });
         const [ignored, invalid] = report.sessions;
         expect(ignored?.results).toEqual([
-          { input: { task: "Implement the requested repository change", agent: "scout" } },
-          { input: { task: "Implement the requested repository change", agent: "scout" } },
+          { input: { task: "Implement the requested repository change", agent: "sonic" } },
+          { input: { task: "Implement the requested repository change", agent: "sonic" } },
         ]);
         expect(ignored?.notifications.filter((notice) => notice.level === "warning")).toEqual([
           { message: expect.stringMatching(/legacyKnob.*modelTiers/), level: "warning" },

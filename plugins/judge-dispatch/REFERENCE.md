@@ -4,7 +4,11 @@ English | [简体中文](REFERENCE.zh.md)
 
 ## Agent discovery
 
-Candidates come from the agent list in the live `task` tool description. If that list is missing, unreadable or empty, the plugin skips judgment. The `task` tool revalidates any agent name the plugin writes. OMP's classification of the requested agent's own tools determines whether the request is read-only. A read-only request can only switch to an agent with read-only tools and no `spawns` grant. Any grant rules out a replacement, even if it cannot be used in the current session. The requested agent remains an option, so one eligible replacement is enough for the judge to make a choice.
+Candidates come from the agent list in the live `task` tool description. If that list is missing, unreadable or empty, the plugin skips judgment. The `task` tool revalidates any agent name the plugin writes.
+
+Before asking the judge, the plugin checks that each replacement covers every tool in the requested agent's `AgentDefinition.tools`. A candidate with no `tools` list is unrestricted and covers any explicit list. If the requested agent has no list, this check leaves all otherwise eligible replacements available. An empty list is explicit and declares zero tools.
+
+OMP's classification of the requested agent's own tools determines whether the request is read-only. A read-only request can only switch to an agent with read-only tools and no `spawns` grant. Any grant rules out a replacement, even if it cannot be used in the current session. The requested agent remains an option, so one eligible replacement is enough for the judge to make a choice.
 
 The plugin uses the `agent` value OMP delivers to `tool_call` after validation, including when OMP fills in the default. A rewrite can carry that value forward. If the validated item still has no `agent`, the plugin looks for the default in the live tool description and leaves the call as received if it cannot identify one. The resolved default follows the same authority rule and supplies the starting configuration for tiers and thinking steps.
 
@@ -38,7 +42,7 @@ The ordering and the supported levels come from OMP's own thinking helpers and t
 
 ## Retry and escalation records
 
-The parent agent retries a task by dispatching it again with the same `name`, including a name the plugin generated. The plugin records names as dispatched, so `Lane-1` and `Lane-2` stay separate. Two outcomes can raise the next dispatch.
+The parent retries a task by passing its original name as `name`. For an unnamed task, it passes the host-allocated child ID. The plugin uses the whole name or ID as the retry key, so `Lane-1` and `Lane-2` stay separate. Two outcomes can raise the next dispatch.
 
 - Escalation: the first non-empty line of a child's final output is exactly `ESCALATE: deep-high`. The next dispatch counts as `demanding`.
 - A child ends aborted, with a nonzero exit, or with an error after it ran with a routine tier or a step down. The next dispatch counts as `standard`.
@@ -49,27 +53,23 @@ The next eligible dispatch under that name keeps the requested agent, skips the 
 
 ## From decision to spawn
 
-OMP's `before_subagent_spawn` event supplies a spawn key without a tool call ID or item index. The plugin looks for exactly one pending item, using its allocated child ID when known or its task name and possible allocation suffix. Both `Lane` and `Lane-2` can match the key `Lane-2`. The plugin discards the affected items' tiers and thinking changes when more than one item matches and records no lowering for those spawns. An item with neither a name nor an allocated ID counts as a possible match for any key.
+OMP's `before_subagent_spawn` event identifies a `task` item by `parentToolCallId` and `itemIndex`. A flat call uses index `0`. Equal task names, host-generated labels and allocation suffixes do not affect the lookup.
 
-For an unnamed task that needs a tier or thinking step, the plugin writes `<agent>-<8 hex>`. The expected agent and starting model must still match at spawn, and a recalculated thinking step must still land on the same level. OMP shows the routing note next to the child's resolved model when the change applies.
+The expected agent and starting model must still match at spawn, and a recalculated thinking step must still land on the same level. OMP shows the routing note next to the child's resolved model when the change applies.
 
-A rewrite changes `agent` only when `routeAgent` is on, and `name` only when a tier or a thinking step needs one.
+A rewrite changes only `agent` when `routeAgent` is on. Task names are passed through as supplied.
 
 ### Known limitations
 
-- Concurrent calls with the same name can lose their spawn adjustments. A call whose judge times out still counts as a possible match until the plugin can attribute a spawn to it or the host reports completion.
-- A direct SDK call stopped by another extension or rejected before execution may never emit `tool_execution_end`. Its pending name can suppress a later same-name adjustment. Direct calls that omit the end event can also miss a synchronous retry raise.
-- The plugin keeps at most 256 dispatch records per session and drops the oldest on overflow. If a discarded record still had a pending spawn, the plugin skips all further spawn adjustments in the session because that spawn may still arrive. Dropping a record can also lose the outcome needed to raise a retry.
-- An SDK session with a private agent registry and its own extension roots can resolve an agent name to a different definition than judge-dispatch sees. The plugin's read-only check can therefore disagree with the permissions of the agent OMP actually spawns.
+- A direct SDK call stopped by another extension or rejected before execution may never emit `tool_execution_end`. Direct calls that omit the end event can also miss a synchronous retry raise.
+- The plugin keeps at most 256 dispatch records per session and drops the oldest on overflow. Dropping a record can skip that call's spawn adjustment or lose the outcome needed to raise its retry.
+- An SDK session with a private agent registry and its own extension roots can resolve an agent name to a different definition than judge-dispatch sees. The plugin's tool and authority checks can therefore disagree with the permissions of the agent OMP actually spawns.
 - If an agent definition changes while a judgment is in flight, OMP uses the updated definition when it spawns the agent.
-- Another extension can rename a task after judge-dispatch runs. If the new name matches a pending route for the same agent and starting model, the renamed task can receive that route's tier.
 - An SDK caller that reuses a tool call ID while its previous call is still live can overwrite the dispatch record and confuse the correlation of later events.
 - Two overlapping retries under the same name can both use one escalation if they read the record before either consumes it.
 - Background failures in SDK sessions with a private agent registry are not remembered for retry. The plugin looks up the parent session in the global registry to find its background jobs.
 
 When a spawn adjustment is skipped, the task uses OMP's model and thinking settings for the selected agent. The same agent-authority rules govern that selection.
-
-A host-provided tool call ID on `before_subagent_spawn` would remove the need to match by name across calls. An item index would identify individual tasks within a batch.
 
 ## Native per-item models and staged tasks
 

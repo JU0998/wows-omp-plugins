@@ -41,11 +41,11 @@ export function taskResultOutput(envelope: string): string {
 
 /**
  * Per-session memory of routed children whose next dispatch must be raised. A
- * record is keyed by the exact name its task item was dispatched under, never
- * with a suffix removed, so `Lane-1` and `Lane-2` stay apart. A child that
- * answers `ESCALATE: deep-high` raises its name to `demanding`; a child that
- * fails after judge-dispatch applied a routine route raises its name to
- * `standard`. Each record serves one later dispatch.
+ * record is keyed by the caller's task name or, for an unnamed task, the
+ * host-allocated child ID. The key is exact, so `Lane-1` and `Lane-2` stay
+ * apart. `ESCALATE: deep-high` raises the retry to `demanding`. Failure after
+ * judge-dispatch applies a routine route raises it to `standard`. Each record
+ * serves one later dispatch.
  */
 export class EscalationMemo {
   #raised = new Map<string, Escalation>();
