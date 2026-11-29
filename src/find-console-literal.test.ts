@@ -136,6 +136,7 @@ function literalReport(): ConsoleReport {
       failed: 3,
       unanswered: 0,
       filesRead: 2,
+      filesVerified: 0,
       fileBytes: 400,
       inputTokens: 0,
       outputTokens: 0,

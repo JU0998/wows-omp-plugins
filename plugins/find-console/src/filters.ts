@@ -123,6 +123,7 @@ export function emptyCascade(): CascadeResult {
       failed: 0,
       unanswered: 0,
       filesRead: 0,
+      filesVerified: 0,
       fileBytes: 0,
       inputTokens: 0,
       outputTokens: 0,

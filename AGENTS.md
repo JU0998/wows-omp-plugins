@@ -40,7 +40,7 @@ REFERENCE*.md                  plugin-state snapshot envelope shared by plugins
 
 - `.github/workflows/ci.yml` runs lint, the catalog check, type check, and tests
   on every push and PR. Types and tests run twice: against the omp version in
-  `bun.lock` and against 19.2.0, the oldest host the plugins support. Raise
+  `bun.lock` and against 19.3.0, the oldest host the plugins support. Raise
   that matrix entry only together with the documented floor. Types and tests
   are skipped for the release PR, for its `chore: release main` merge, and for
   changes that touch only `README*.md`, `REFERENCE*.md`, `CHANGELOG.md`,
@@ -71,7 +71,7 @@ REFERENCE*.md                  plugin-state snapshot envelope shared by plugins
 ## Host version floor
 
 The plugins track the latest omp release and keep working on every release
-from the floor (the oldest omp every plugin supports, currently 19.2.0) up to
+from the floor (the oldest omp every plugin supports, currently 19.3.0) up to
 it. That range is held by code that is correct on all of them, never by
 workarounds. Decided by the maintainer:
 
@@ -214,8 +214,8 @@ pi.registerTool({
 `pi.typebox.Type.Object(...)` infers without the annotation if you prefer it.
 
 Any `tool_call`, `tool_result` or `tool_approval_*` handler turns off the host's
-speculative batch `task` launch and speculative reads for the whole session
-(omp 18.4.3+). Register them only when the plugin must block or rewrite a call;
+speculative batch `task` launch for the whole session (omp 18.4.3+). Register
+them only when the plugin must block or rewrite a call;
 a plugin that only observes results listens to `tool_execution_end` instead, as
 omp-herdr-dag does. Guidance for the model after a tool runs goes through the
 `tool_result` `additionalContext` return, not an extra `sendMessage`.
@@ -274,12 +274,12 @@ It derives its legal agent set from the live `task` tool description and reads
 its settings on every call from `ctx.cwd` (never `process.cwd()`), because plugin
 settings are project-scoped and several sessions can share one process.
 
-Its runtime floor, like every plugin's, is omp 19.2.0; CI also tests the locked
+Its runtime floor, like every plugin's, is omp 19.3.0; CI also tests the locked
 dev dependency, which may track a newer release, so it covers both ends. The SDK harness uses
 `CreateAgentSessionOptions.cacheWarming`, introduced in 18.3.5, to prevent
 background provider requests during isolated tests. Before relying on a new host
 API, type-check a throwaway copy against the floor
-(`bun add -d @oh-my-pi/pi-coding-agent@19.2.0`). If the floor lacks an API,
+(`bun add -d @oh-my-pi/pi-coding-agent@19.3.0`). If the floor lacks an API,
 raise the floor (see "Host version floor") instead of adding a shim.
 
 Judging goes through OMP's `judge` role (`resolveJudge`); the plugin keeps no

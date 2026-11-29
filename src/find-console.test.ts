@@ -70,6 +70,7 @@ function report(extra: Partial<ConsoleReport> = {}): ConsoleReport {
       failed: 0,
       unanswered: 1,
       filesRead: 20,
+      filesVerified: 20,
       fileBytes: 1000,
       inputTokens: 2000,
       outputTokens: 100,
