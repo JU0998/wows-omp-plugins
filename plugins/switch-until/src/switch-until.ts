@@ -332,7 +332,8 @@ export function registerSwitchUntil(pi: ExtensionAPI, deps: SwitchUntilDependenc
     const lastDefault = branch.findLast((entry) => entry.type === "model_change" && (entry.role === undefined || entry.role === "default"));
     const restoredDefault =
       latest?.role === EPHEMERAL_MODEL_CHANGE_ROLE && lastDefault?.type === "model_change" ? lastDefault.model : undefined;
-    if (!branched && selector !== `${target.provider}/${target.id}` && selector !== restoredDefault) return;
+    const lostTargetPin = live.provider === target.provider && live.id === target.id && target.selector.startsWith(`${selector}@`);
+    if (!branched && !lostTargetPin && selector !== restoredDefault) return;
     const model = resolveExactModelIdentity(target.selector, ctx.modelRegistry);
     if (!model) throw new Error(`Saved target ${target.selector} is unavailable.`);
     if (needsCompaction(ctx, model)) await compactToFit(ctx, session, model, { signal: controller.signal });
@@ -342,13 +343,7 @@ export function registerSwitchUntil(pi: ExtensionAPI, deps: SwitchUntilDependenc
     await session.setModelTemporary(model, target.thinking);
     if (!isCurrent(ctx, current) || !matchesModel(ctx.models.current(), model)) return;
     const receipt = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "model_change");
-    if (
-      !receipt ||
-      receipt.id === prior?.id ||
-      receipt.role !== TEMPORARY_MODEL_CHANGE_ROLE ||
-      receipt.model !== `${target.provider}/${target.id}`
-    )
-      return;
+    if (!receipt || receipt.id === prior?.id || receipt.role !== TEMPORARY_MODEL_CHANGE_ROLE || receipt.model !== target.selector) return;
     if (target.thinking === undefined && session.configuredThinkingLevel() !== undefined) session.setThinkingLevel(undefined);
     current.modelEntryId = receipt.id;
     persist({ kind: "reconciled", id: run.id, modelEntryId: receipt.id });

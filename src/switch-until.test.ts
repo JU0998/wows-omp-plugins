@@ -334,7 +334,7 @@ function hostFixture(
       parentId: branch.at(-1)?.id ?? null,
       timestamp: "",
       role,
-      model: role === "temporary" ? `${model.provider}/${model.id}` : formatModelStringWithRouting(model),
+      model: formatModelStringWithRouting(model),
       resolvedModelIsFallback,
     });
   };
@@ -641,6 +641,8 @@ describe("registered switch-until lifecycle", () => {
     await resumed.emit("session_start");
     expect(await resumed.requestModel()).toBe("openrouter/test/temporary@pin1");
     expect(resumed.host.thinking).toBe("high");
+    await resumed.command("status");
+    expect(resumed.notices.at(-1)).toContain("Temporary model: openrouter/test/temporary@pin1");
     const resumedAgain = hostFixture({ branch: resumed.branch, model: temporaryModel });
     await resumedAgain.emit("session_start");
     expect(await resumedAgain.requestModel()).toBe("openrouter/test/temporary@pin1");
