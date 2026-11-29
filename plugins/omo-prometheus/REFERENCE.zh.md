@@ -105,7 +105,7 @@ Atlas 父会话的每次 `task` 调用，要么是绑定调用，要么是调研
 - 关口或验证者的派发会被拒绝，除非它的 `outputSchema` 是对象，`properties.scope.const` 固定为绑定的范围，`required` 同时列出 `scope` 和 `findings`，并且 `schemaMode` 为 `"strict"`。
 - **调研调用**不带 `atlas_assignment` 行。每个任务指定的代理必须在当前列表中，且其定义把工具限制在 `read`、`find`、`grep`、`glob`、`ast_grep` 和 `web_search`（外加宿主自动添加的 `yield`）；没有 `tools` 列表的代理会被拒绝。额外的 `tools` 会被拒绝，`metis` 和 `momus` 仍只在规划阶段可用，调研同样需要有效的执行记录。调研子代理在执行记录中没有对应的行，也不能完成任何一行。在同一次调用里混用绑定任务和调研任务会被拒绝。
 
-隔离跟随宿主设置。`task.isolation.enabled` 开启时，每次派发 T、D、X 和 P1 都必须传入 `isolated: true`；关口、验证者和调研子代理可以隔离，也可以不隔离。宿主的 patch 合并会把隔离子代理的改动以未提交状态放进工作区，并丢掉它的提交，所以 `task.isolation.merge` 为 `patch` 时，第一次隔离派发会以运行时覆盖的方式把它切到 `branch`，并提示一次。退出 Atlas、切换到不在执行中的会话、会话关闭时都会恢复原值，已保存的设置不会被改写。
+在 Git 工作树中启用 `task.isolation.enabled` 时，每次派发 T、D、X 和 P1 都必须传入 `isolated: true`。关口、验证者和调研子代理可以隔离，也可以不隔离。宿主的 `patch` 合并会把隔离子代理的改动以未提交状态放进工作区，并丢掉它的提交。只捕获改动的模式会把改动留在分支或补丁中。第一次派发绑定任务时，Atlas 会按需在运行时将 `task.isolation.merge` 设为 `branch`，将 `task.isolation.apply` 设为 `true`，并提示一次。退出 Atlas、切换到不在执行中的会话或关闭会话时，都会恢复原来的设置。
 
 关口和验证者通过宿主的结构化任务结果返回结论。`task` 工具只在 `task.structured` 开启时才提供 `outputSchema` 和 `schemaMode`，而它默认关闭，所以 Atlas 执行期间会以运行时覆盖的方式开启 `task.structured`，并提示一次。上述同样的时机会恢复原值。schema 可以是对象，也可以是它的 JSON 文本，由宿主解析；使用严格工具 schema 的提供方（例如 OpenAI Responses）上的模型只能发送文本形式。
 

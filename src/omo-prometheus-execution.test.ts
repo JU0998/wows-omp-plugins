@@ -1609,6 +1609,49 @@ async function scenario(name: string, root: string): Promise<void> {
     assert.equal(window?.openedAt, undefined);
     return;
   }
+  if (name === "retry-native-launch-failure") {
+    const { TaskTool } = await import("@oh-my-pi/pi-coding-agent/task");
+    const { cfgTaskBatch } = await import("@oh-my-pi/pi-coding-agent/task/settings");
+    cfgTaskBatch.override(settings, false);
+    const blockedParent = join(root, "file-not-directory");
+    await writeFile(blockedParent, "");
+    const task = TaskTool.withAgents(
+      { cwd: root, settings, hasUI: false, getSessionSpawns: () => "*", getSessionFile: () => join(blockedParent, "session.jsonl") },
+      [],
+    );
+    const prepared = await prepare("T1");
+    const originalNow = Date.now;
+    const at = originalNow();
+    const result = await (async () => {
+      Date.now = () => at;
+      try {
+        return await task.execute(prepared.toolCallId, prepared.input);
+      } finally {
+        Date.now = originalNow;
+      }
+    })();
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.details, { projectAgentsDir: null, results: [], totalDurationMs: 0 });
+    const message = result.content[0];
+    assert(message?.type === "text");
+    assert.match(message.text, /^Task execution failed: Error: ENOTDIR/);
+    await hook("tool_result", { ...result, toolName: "task", toolCallId: prepared.toolCallId, input: prepared.input });
+    ok(
+      await call({
+        action: "fail",
+        id: "T1",
+        failureClass: "harness",
+        check: "native task launch",
+        firstError: message.text,
+        evidence: "The native launch could not create its artifact directory",
+      }),
+    );
+    const current = await row("T1");
+    assert.equal(current.retry?.windows[0]?.failures[0]?.origin, "execution");
+    assert(current.retry?.windows[0]?.harnessRepair);
+    assert.equal(current.status, "open");
+    return;
+  }
   if (name === "retry-pre-spawn" || name === "retry-context-validation") {
     const prepared = await prepare("T1");
     const error =
@@ -4037,8 +4080,11 @@ async function scenario(name: string, root: string): Promise<void> {
   }
   if (name === "isolation-required" || name === "non-git-workspace") {
     // Host modules load only inside the isolated child process, after HOME is private.
-    const { cfgTaskIsolationEnabled, cfgTaskIsolationMerge } = await import("@oh-my-pi/pi-coding-agent/task/settings");
+    const { cfgTaskIsolationApply, cfgTaskIsolationEnabled, cfgTaskIsolationMerge } = await import(
+      "@oh-my-pi/pi-coding-agent/task/settings"
+    );
     cfgTaskIsolationEnabled.override(settings, true);
+    cfgTaskIsolationApply.set(settings, false);
     if (name === "isolation-required") assert.equal(Bun.spawnSync(["git", "init", "-q"], { cwd: root }).exitCode, 0);
     const dispatch = async (id: string, extra: Record<string, unknown> = {}) => {
       ok(await call({ action: "start", id }));
@@ -4054,6 +4100,7 @@ async function scenario(name: string, root: string): Promise<void> {
       // Host isolation needs Git, so outside a work tree nothing demands it and Git settings stay untouched.
       assert.equal(await dispatch("T1"), undefined);
       assert.equal(cfgTaskIsolationMerge.get(settings), "patch");
+      assert.equal(cfgTaskIsolationApply.get(settings), false);
       const prompt = (await hook("before_agent_start", { prompt: "Continue", systemPrompt: [] })) as { systemPrompt?: string[] };
       assert.match(prompt.systemPrompt?.join("\n") ?? "", /<workspace git="none">.*never run `git init`/);
       const git = await call({ action: "status" }, "atlas_git");
@@ -4064,16 +4111,38 @@ async function scenario(name: string, root: string): Promise<void> {
     }
     assert.match((await dispatch("T1"))?.reason ?? "", /T1 is implementation work and must dispatch with isolated: true/);
     assert.equal(cfgTaskIsolationMerge.get(settings), "patch");
+    assert.equal(cfgTaskIsolationApply.get(settings), false);
     ok(await call({ action: "reopen", id: "T1" }));
     assert.equal(await dispatch("T1", { isolated: true }), undefined);
     assert.equal(await dispatch("T3", { isolated: true }), undefined);
     // Patch merges would drop each child's commits, so Atlas runs isolated children with branch merges and says so once.
     assert.equal(cfgTaskIsolationMerge.get(settings), "branch");
+    assert.equal(cfgTaskIsolationApply.get(settings), true);
     assert.equal(notices.filter((notice) => notice.includes("task.isolation.merge")).length, 1);
     // Leaving execution puts the user's setting back without leaving a runtime layer behind.
     await hook("session_shutdown");
     assert.equal(cfgTaskIsolationMerge.get(settings), "patch");
     assert.equal(settings.getProvenance(cfgTaskIsolationMerge), "default");
+    assert.equal(cfgTaskIsolationApply.get(settings), false);
+    assert.equal(settings.getProvenance(cfgTaskIsolationApply), "global");
+    return;
+  }
+  if (name === "isolation-apply-only") {
+    // Host modules load only inside the isolated child process, after HOME is private.
+    const { cfgTaskIsolationApply, cfgTaskIsolationEnabled, cfgTaskIsolationMerge } = await import(
+      "@oh-my-pi/pi-coding-agent/task/settings"
+    );
+    assert.equal(Bun.spawnSync(["git", "init", "-q"], { cwd: root }).exitCode, 0);
+    cfgTaskIsolationEnabled.override(settings, true);
+    cfgTaskIsolationMerge.set(settings, "branch");
+    cfgTaskIsolationApply.override(settings, false);
+    await prepare("T1", (input) => ({ ...input, isolated: true }));
+    assert.equal(cfgTaskIsolationMerge.get(settings), "branch");
+    assert.equal(settings.getProvenance(cfgTaskIsolationMerge), "global");
+    assert.equal(cfgTaskIsolationApply.get(settings), true);
+    await commands.get("atlas")?.("exit", ctx);
+    assert.equal(cfgTaskIsolationApply.get(settings), false);
+    assert.equal(settings.getProvenance(cfgTaskIsolationApply), "runtime");
     return;
   }
   if (name === "discover") {
@@ -4466,6 +4535,7 @@ if (process.env[CHILD_ENV]) {
       "atlas-bash-release",
       "atlas-no-bash",
       "isolation-required",
+      "isolation-apply-only",
       "non-git-workspace",
       "atlas-git",
       "discover",
@@ -4478,6 +4548,7 @@ if (process.env[CHILD_ENV]) {
       "retry-context-validation",
       "retry-single-policy-preflight",
       "retry-batch-policy-preflight",
+      "retry-native-launch-failure",
       "retry-post-spawn",
       "retry-ambiguous-spawn",
       "retry-batch-validation",

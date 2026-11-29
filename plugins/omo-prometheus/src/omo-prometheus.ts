@@ -3545,7 +3545,7 @@ export default function prometheus(pi: ExtensionAPI): void {
       if (isolationRequired && forceBranchMerge(live)) {
         notify(
           ctx,
-          "Atlas switched task.isolation.merge from patch to branch while it executes, so each isolated child's commits land in this checkout instead of an uncommitted patch. Your setting returns when Atlas exits.",
+          "Atlas uses task.isolation.merge: branch and task.isolation.apply: true during execution so isolated task commits land in this checkout. Your settings return when Atlas exits.",
         );
       }
     }

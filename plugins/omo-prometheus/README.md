@@ -129,7 +129,7 @@ If your answer changes how a task's acceptance is met, for example by accepting 
 
 Atlas mirrors the plan into your todo list, and titles the session "Atlas …" unless you named it yourself.
 
-Subagents commit their own work. If you use OMP's task isolation with `merge: patch`, Atlas switches it to `branch` while it runs, so each subagent's commits are kept, and restores your setting afterwards. Outside a Git repository nothing uses Git; run `git init` before planning if you want commits.
+Subagents commit their own work. If you use OMP's task isolation, Atlas switches `merge: patch` to `branch` and turns `apply` on while it runs, so each subagent's commits land in your checkout, and restores your settings afterwards. Outside a Git repository nothing uses Git; run `git init` before planning if you want commits.
 
 ### The final reviews
 
