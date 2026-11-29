@@ -536,6 +536,68 @@ async function registerTests(): Promise<void> {
       });
     });
 
+    test("routes an explicitly requested extension tool only to candidates that also list it", async () => {
+      await withProjects([{}], async ([project]) => {
+        if (!project) throw new Error("missing project");
+        const agents = join(project, ".omp", "agents");
+        await mkdir(agents, { recursive: true });
+        for (const name of ["checked", "checker"]) {
+          await Bun.write(
+            join(agents, `${name}.md`),
+            `---\nname: ${name}\ndescription: Run a checked edit\ntools: edit, custom_check\n---\nEdit and check.`,
+          );
+        }
+        const input = { agent: "checked", task: "Edit the file and run custom_check" };
+        const report = await runIsolatedScenario({
+          sessions: [{ project, calls: 1, inputs: [input], description: "# Available Agents\n- `checker`\n- `checked`\n- `sonic`" }],
+          response: "success",
+          agentChoice: "sonic",
+          hostKey: HOST_KEY,
+        });
+        expect(report.sessions[0]?.results, diagnostics(report)).toEqual([{ input: { ...input, agent: "checker" } }]);
+      });
+    });
+
+    test("a request that lists task only routes to a candidate that can delegate", async () => {
+      await withProjects([{}], async ([project]) => {
+        if (!project) throw new Error("missing project");
+        const agents = join(project, ".omp", "agents");
+        await mkdir(agents, { recursive: true });
+        for (const [name, grant] of [
+          ["dispatcher", ""],
+          ["named-grant", "spawns: reviewer\n"],
+          ["missing-grant", "spawns: unknown\n"],
+          ["disabled-grant", "spawns: scout\n"],
+        ]) {
+          await Bun.write(
+            join(agents, `${name}.md`),
+            `---\nname: ${name}\ndescription: Delegate a review\ntools: read, task\n${grant}---\nDelegate.`,
+          );
+        }
+        const input = { agent: "dispatcher", task: "Delegate an independent review" };
+        const report = await runIsolatedScenario({
+          sessions: [
+            {
+              project,
+              calls: 1,
+              inputs: [input],
+              parentSpawns: "task,dispatcher,sonic,named-grant,missing-grant,disabled-grant",
+              disabledAgents: ["scout"],
+            },
+          ],
+          response: "success",
+          agentChoice: "sonic",
+          hostKey: HOST_KEY,
+        });
+        const candidates = JSON.parse(report.requests[0]?.body ?? "{}").state?.candidates;
+        expect(candidates?.map(({ name }: { name: string }) => name).sort(), diagnostics(report)).toEqual([
+          "dispatcher",
+          "named-grant",
+          "task",
+        ]);
+      });
+    });
+
     test("routing judgments honor the local session cost gate and still journal allowed usage", async () => {
       await withProjects([{}], async ([project]) => {
         const report = await runIsolatedScenario({

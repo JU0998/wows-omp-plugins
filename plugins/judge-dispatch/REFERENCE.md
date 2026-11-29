@@ -6,7 +6,9 @@ English | [简体中文](REFERENCE.zh.md)
 
 Candidates come from the agent list in the live `task` tool description. If that list is missing, unreadable or empty, the plugin skips judgment. The `task` tool revalidates any agent name the plugin writes.
 
-Before asking the judge, the plugin checks that each replacement covers every tool in the requested agent's `AgentDefinition.tools`. A candidate without a `tools` list covers ordinary tools. OMP only grants `checkpoint`, `rewind`, `manage_skill` and `learn` to subagents with an explicit list, when their settings allow them. A request that lists one of these tools therefore needs a replacement that also lists it. If the requested agent has no list, this check leaves all otherwise eligible replacements available. An empty list declares zero tools.
+Before asking the judge, the plugin checks that each replacement covers every tool in the requested agent's `AgentDefinition.tools`. A candidate with no `tools` list covers only built-ins that OMP can give to a subagent by default. This excludes `checkpoint`, `rewind`, `manage_skill` and `learn`, which require an explicit list even when enabled. It also excludes extension tools because the tool metadata available to the plugin does not tell it which extensions' tools are active by default in the child. If the requested agent has no list, this check leaves all otherwise eligible replacements available. An empty list declares zero tools.
+
+A request that lists `task` also needs a replacement with a usable `spawns` grant: a wildcard or a named grant that includes a discovered, enabled agent. OMP discovery supplies the implicit wildcard when an agent lists `task` and omits `spawns`.
 
 OMP's classification of the requested agent's own tools determines whether the request is read-only. A read-only request can only switch to an agent with read-only tools and no `spawns` grant. Any grant rules out a replacement, even if it cannot be used in the current session. The requested agent remains an option, so one eligible replacement is enough for the judge to make a choice.
 

@@ -141,7 +141,7 @@ test("candidate serialization exposes only compact agent metadata, never models"
     description: "Read-only   repository\nresearch",
     source: "bundled",
     readOnly: true,
-    hasSpawnGrant: false,
+    spawnGrant: "none",
     patterns: ["openai/gpt-fast:low"],
     thinkingLevel: "medium" as ConfiguredThinkingLevel,
   });
@@ -208,15 +208,15 @@ describe("legal agent extraction", () => {
 
 describe("routing authority boundaries", () => {
   const candidates = [
-    { name: "task", readOnly: false, hasSpawnGrant: true },
-    { name: "audit-auditor", readOnly: true, hasSpawnGrant: false },
-    { name: "scout", readOnly: true, hasSpawnGrant: false },
-    { name: "audit-fixer", readOnly: false, hasSpawnGrant: false },
-    { name: "metis", readOnly: true, hasSpawnGrant: false },
-    { name: "momus", readOnly: true, hasSpawnGrant: false },
-    { name: "oracle", readOnly: true, hasSpawnGrant: false },
-    { name: "reviewer", readOnly: true, hasSpawnGrant: false },
-  ];
+    { name: "task", readOnly: false, spawnGrant: "available" },
+    { name: "audit-auditor", readOnly: true, spawnGrant: "none" },
+    { name: "scout", readOnly: true, spawnGrant: "none" },
+    { name: "audit-fixer", readOnly: false, spawnGrant: "none" },
+    { name: "metis", readOnly: true, spawnGrant: "none" },
+    { name: "momus", readOnly: true, spawnGrant: "none" },
+    { name: "oracle", readOnly: true, spawnGrant: "none" },
+    { name: "reviewer", readOnly: true, spawnGrant: "none" },
+  ] as const;
 
   test("never offers workflow-owned agents as destinations", () => {
     expect(routableCandidates("task", candidates)?.map((candidate) => candidate.name)).toEqual(["task", "scout", "reviewer"]);
@@ -243,14 +243,14 @@ describe("routing authority boundaries", () => {
   });
 
   test("restricts librarian requests to read-only destinations", () => {
-    const withLibrarian = [...candidates, { name: "librarian", readOnly: true, hasSpawnGrant: false }];
+    const withLibrarian = [...candidates, { name: "librarian", readOnly: true, spawnGrant: "none" }] as const;
     expect(routableCandidates("librarian", withLibrarian)?.map((candidate) => candidate.name)).toEqual(["scout", "reviewer", "librarian"]);
   });
 
   test("an unrestricted request can still move to an agent with an explicit tool list", () => {
-    const unrestricted = { name: "task", readOnly: false, hasSpawnGrant: true };
-    const restricted = { name: "reviewer", readOnly: false, hasSpawnGrant: true, tools: ["read", "bash"] };
-    const alternative = { name: "sonic", readOnly: false, hasSpawnGrant: false };
+    const unrestricted = { name: "task", readOnly: false, spawnGrant: "available" } as const;
+    const restricted = { name: "reviewer", readOnly: false, spawnGrant: "available", tools: ["read", "bash"] } as const;
+    const alternative = { name: "sonic", readOnly: false, spawnGrant: "none" } as const;
     const roster = [unrestricted, restricted, alternative];
     expect(routableCandidates("task", roster)?.map(({ name }) => name)).toEqual(["task", "reviewer", "sonic"]);
     expect(routableCandidates("reviewer", roster)?.map(({ name }) => name)).toEqual(["task", "reviewer", "sonic"]);
@@ -258,10 +258,10 @@ describe("routing authority boundaries", () => {
 
   test.each(["checkpoint", "rewind", "manage_skill", "learn"])("the host requires an explicit subagent tool list for %s", (tool) => {
     const roster = [
-      { name: "requested", readOnly: false, hasSpawnGrant: false, tools: ["read", tool] },
-      { name: "unlisted", readOnly: false, hasSpawnGrant: false },
-      { name: "explicit", readOnly: false, hasSpawnGrant: false, tools: [tool, "read", "grep"] },
-    ];
+      { name: "requested", readOnly: false, spawnGrant: "none", tools: ["read", tool] },
+      { name: "unlisted", readOnly: false, spawnGrant: "none" },
+      { name: "explicit", readOnly: false, spawnGrant: "none", tools: [tool, "read", "grep"] },
+    ] as const;
     expect(routableCandidates("requested", roster)?.map(({ name }) => name)).toEqual(["requested", "explicit"]);
   });
 });

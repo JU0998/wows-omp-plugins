@@ -1,6 +1,7 @@
 import type { Model } from "@oh-my-pi/pi-ai";
 import { type Effort, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { clampThinkingLevelForModel, getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import { BUILTIN_TOOL_NAMES } from "@oh-my-pi/pi-coding-agent/tools/builtin-names";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
 
 /** The judged difficulty of an assignment; `standard` leaves the agent's own model and thinking level in place. */
@@ -28,7 +29,7 @@ export interface RoutingCandidate {
   description: string;
   source: string;
   readOnly: boolean;
-  hasSpawnGrant: boolean;
+  spawnGrant: "none" | "unavailable" | "available";
   tools?: readonly string[];
   taggedModel?: boolean;
   /** Expanded model selectors the agent spawns with, in attempt order. */
@@ -356,8 +357,11 @@ export function isWorkflowOwnedAgent(name: string): boolean {
 // OMP 19.3.0 tools/registry.ts, buildBuiltinToolPlan: child sessions need an explicit list for these tools.
 const EXPLICIT_SUBAGENT_TOOLS: Record<string, true> = { checkpoint: true, rewind: true, manage_skill: true, learn: true };
 
+// SDK ToolInfo does not expose defaultInactive or hidden (sdk.ts, initial tool activation).
+const DEFAULT_SUBAGENT_TOOLS = (BUILTIN_TOOL_NAMES as readonly string[]).filter((tool) => !Object.hasOwn(EXPLICIT_SUBAGENT_TOOLS, tool));
+
 /** Candidates consistent with the requested authority, or undefined when access is unresolved. */
-export function routableCandidates<T extends Pick<RoutingCandidate, "name" | "readOnly" | "hasSpawnGrant" | "taggedModel" | "tools">>(
+export function routableCandidates<T extends Pick<RoutingCandidate, "name" | "readOnly" | "spawnGrant" | "taggedModel" | "tools">>(
   requestedAgent: string | undefined,
   candidates: readonly T[],
 ): T[] | undefined {
@@ -365,14 +369,16 @@ export function routableCandidates<T extends Pick<RoutingCandidate, "name" | "re
   const requested = candidates.find((candidate) => candidate.name === requestedAgent);
   if (!requested || requested.taggedModel) return undefined;
   const requestedTools = requested.tools;
-  const needsExplicitTools = requestedTools?.some((tool) => Object.hasOwn(EXPLICIT_SUBAGENT_TOOLS, tool));
+  const needsDelegation = requestedTools?.includes("task");
+  const defaultToolsCoverRequest = requestedTools?.every((tool) => DEFAULT_SUBAGENT_TOOLS.includes(tool));
   return candidates.filter((candidate) => {
     if (candidate === requested) return true;
     if (candidate.taggedModel || isWorkflowOwnedAgent(candidate.name)) return false;
-    if (requested.readOnly && (!candidate.readOnly || candidate.hasSpawnGrant)) return false;
+    if (requested.readOnly && (!candidate.readOnly || candidate.spawnGrant !== "none")) return false;
+    if (needsDelegation && candidate.spawnGrant !== "available") return false;
     if (requestedTools === undefined) return true;
     const tools = candidate.tools;
-    return tools === undefined ? !needsExplicitTools : requestedTools.every((tool) => tools.includes(tool));
+    return tools === undefined ? defaultToolsCoverRequest === true : requestedTools.every((tool) => tools.includes(tool));
   });
 }
 

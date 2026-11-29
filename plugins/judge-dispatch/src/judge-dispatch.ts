@@ -16,6 +16,7 @@ import { type ChainJudge, journalJudgmentUsage, resolveJudge } from "@oh-my-pi/p
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { type AgentDefinition, discoverAgents, isReadOnlyAgent } from "@oh-my-pi/pi-coding-agent/task";
+import { resolveSpawnPolicy } from "@oh-my-pi/pi-coding-agent/task/spawn-policy";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
 import { isRecord } from "@oh-my-pi/pi-utils";
 
@@ -151,6 +152,7 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
     taggedModels.add(agent.name);
   }
   const blockedAgent = process.env.PI_BLOCKED_AGENT?.trim();
+  const disabledAgents = readHostSetting(settings, "task.disabledAgents") as readonly string[];
   const modelOverrides = readHostSetting(settings, "task.agentModelOverrides") as Record<string, string | string[] | undefined>;
   const activeModelPattern = ctx.model ? formatModelStringWithRouting(ctx.model) : undefined;
 
@@ -158,23 +160,29 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
     .filter((name) => name !== blockedAgent)
     .map((name) => byName.get(name))
     .filter((agent): agent is AgentDefinition => agent !== undefined)
-    .map((agent) => ({
-      name: agent.name,
-      description: agent.description,
-      source: agent.source,
-      readOnly: isReadOnlyAgent(agent),
-      hasSpawnGrant: (agent.spawns?.length ?? 0) > 0,
-      tools: agent.tools,
-      taggedModel: taggedModels.has(agent.name),
-      patterns: resolveAgentModelSelection({
-        settingsOverride: modelOverrides[agent.name],
-        agentModel: agent.model,
-        settings,
-        activeModelPattern,
-        fallbackModelPattern: activeModelPattern,
-      }).patterns,
-      ...(agent.thinkingLevel ? { thinkingLevel: agent.thinkingLevel } : {}),
-    }));
+    .map((agent) => {
+      const policy = resolveSpawnPolicy(agent.spawns === "*" ? "*" : (agent.spawns?.join(",") ?? ""));
+      const hasReachableTarget =
+        policy.allowedAgents === null || policy.allowedAgents.some((name) => byName.has(name) && !disabledAgents.includes(name));
+      const spawnGrant = hasReachableTarget ? "available" : agent.spawns?.length ? "unavailable" : "none";
+      return {
+        name: agent.name,
+        description: agent.description,
+        source: agent.source,
+        readOnly: isReadOnlyAgent(agent),
+        spawnGrant,
+        tools: agent.tools,
+        taggedModel: taggedModels.has(agent.name),
+        patterns: resolveAgentModelSelection({
+          settingsOverride: modelOverrides[agent.name],
+          agentModel: agent.model,
+          settings,
+          activeModelPattern,
+          fallbackModelPattern: activeModelPattern,
+        }).patterns,
+        ...(agent.thinkingLevel ? { thinkingLevel: agent.thinkingLevel } : {}),
+      };
+    });
 }
 
 /** The `judge` role chain did not reach a native judgment candidate: missing credentials or a chat-model judge role. */
