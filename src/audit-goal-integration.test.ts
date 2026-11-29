@@ -4,7 +4,12 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { AuthStorage, createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { AgentSession, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { createAgentSession, initTheme, SessionManager } from "@oh-my-pi/pi-coding-agent";
+import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { z } from "zod";
 
@@ -423,6 +428,103 @@ describe("registered audit_round and goal hooks", () => {
     expect(runtime.goalStartTools()).toEqual([]);
     expect(runtime.active()).toEqual(["goal", "audit_round"]);
     expect(runtime.latest()).toMatchObject({ status: "active", goalId: "g1", addedTools: ["goal", "audit_round"] });
+  });
+
+  test("the first model turn after clearing context receives the live audit protocol and ledger", async () => {
+    const cwd = mkdtempSync(join(runtimeDir, "context-clear-"));
+    const authStorage = await AuthStorage.create(":memory:");
+    authStorage.keys.setRuntime("anthropic", "offline-test-key");
+    let session: AgentSession | undefined;
+    try {
+      initTheme();
+      ({ session } = await createAgentSession({
+        cwd,
+        agentDir: join(cwd, "agent"),
+        sessionManager: SessionManager.create(cwd, join(cwd, "sessions")),
+        authStorage,
+        model: getBundledModel("anthropic", "claude-sonnet-4-6"),
+        settings: Settings.isolated({ "tools.approvalMode": "yolo", "autolearn.enabled": false }),
+        toolNames: ["goal"],
+        extensions: [auditGoal],
+        disableExtensionDiscovery: true,
+        enableMCP: false,
+        enableLsp: false,
+        enableIrc: false,
+        skipPythonPreflight: true,
+        cacheWarming: "off",
+        skills: [],
+        rules: [],
+        contextFiles: [],
+        promptTemplates: [],
+        slashCommands: [],
+      }));
+      const contexts: string[] = [];
+      session.agent.streamFn = (model, context) => {
+        contexts.push(
+          context.messages
+            .flatMap((message) =>
+              typeof message.content === "string"
+                ? [message.content]
+                : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])),
+            )
+            .join("\n"),
+        );
+        const stream = createAssistantMessageEventStream();
+        const message = {
+          role: "assistant" as const,
+          content: [{ type: "text" as const, text: "Ready." }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "stop" as const,
+          timestamp: Date.now(),
+        };
+        stream.push({ type: "done", reason: "stop", message });
+        return stream;
+      };
+      const sends: Promise<unknown>[] = [];
+      await initializeExtensions(session, {
+        reportSendError: (_action, error) => {
+          throw error;
+        },
+        reportRuntimeError: (error) => {
+          throw new Error(error.error);
+        },
+        trackExtensionSend: (send) => sends.push(send),
+      });
+
+      const target = "checkout restart path";
+      await session.prompt(`/audit ${target}`);
+      await Promise.all(sends);
+      expect(contexts.at(-1)).toContain("<audit-protocol>");
+      const roundTool = session.getToolByName("audit_round");
+      if (!roundTool) throw new Error("Audit goal did not activate audit_round");
+      const coverage = "Checkout fixture recovered its on-disk order after restart";
+      expect((await roundTool.execute("record-first-round", { op: "record", ...round(1, 1, coverage) })).isError).toBeUndefined();
+
+      expect(await session.resetSessionContext()).toBeDefined();
+      await session.prompt("Continue the audit after clearing context.");
+      const replay = contexts.at(-1) ?? "";
+      expect(replay.match(/<audit-protocol>([\s\S]*?)<\/audit-protocol>/)?.[1]).toContain(target);
+      expect(replay.match(/<audit-ledger>([\s\S]*?)<\/audit-ledger>/)?.[1]).toContain(coverage);
+
+      await session.goalRuntime.dropGoal();
+      expect(await session.resetSessionContext()).toBeDefined();
+      await session.prompt("Work on something else.");
+      expect(contexts.at(-1)).not.toMatch(/<audit-(?:protocol|ledger)>/);
+    } finally {
+      await session?.dispose();
+      authStorage.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   test("pausing keeps loop tools off across prompts and restores them only after resume", async () => {

@@ -40,6 +40,8 @@ An audit runs as an OMP goal, so the usual goal commands control it:
 
 `/goal budget` limits tokens, not rounds. To cap the number of rounds, use the `maxRounds` setting.
 
+`/clear` clears the conversation without stopping a running audit or losing its recorded progress.
+
 ### What happens in a round
 
 1. The agent splits the code into areas (server, worker, database, …) and sends a read-only reviewer into each one.

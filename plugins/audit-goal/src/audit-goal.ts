@@ -799,10 +799,12 @@ export default function auditGoal(pi: ExtensionAPI): void {
     else await releaseLoopTools(session, state);
   });
 
-  pi.on("session_compact", async (_event, ctx) => {
+  const restoreProtocol = async (_event: unknown, ctx: ExtensionContext): Promise<void> => {
     const live = liveAudit(ctx);
     if (live) await sendProtocol(ctx, live.state, true);
-  });
+  };
+  pi.on("session_compact", restoreProtocol);
+  pi.on("session_clear", restoreProtocol);
 
   pi.on("session_start", (_event, ctx) => rehydrate(ctx));
   pi.on("session_switch", (_event, ctx) => rehydrate(ctx));

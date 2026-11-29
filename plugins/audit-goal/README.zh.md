@@ -40,6 +40,8 @@ omp plugin install audit-goal@wows-omp-plugins
 
 `/goal budget` 限制的是 token，不是轮数。要限制轮数，请用 `maxRounds` 设置。
 
+`/clear` 会清空对话，但正在运行的审计会继续，已记录的进度也会保留。
+
 ### 每一轮做什么
 
 1. 代理把代码分成几个区域（服务端、worker、数据库……），给每个区域派一个只读的审查者。
