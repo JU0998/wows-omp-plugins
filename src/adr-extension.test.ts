@@ -78,7 +78,7 @@ interface Harness {
 
 async function createHarness(
   root: string,
-  options: { sub?: boolean; entry?: string; todo?: boolean; privateMountedSearch?: boolean; privateRegistry?: boolean } = {},
+  options: { sub?: boolean; entry?: string; todo?: boolean; astSearch?: boolean; privateRegistry?: boolean; toolCommands?: boolean } = {},
 ): Promise<Harness> {
   // These imports intentionally exercise the loader boundary after the child's isolated HOME is set.
   const { createAgentSession, initTheme, SessionManager } = await import("@oh-my-pi/pi-coding-agent");
@@ -95,10 +95,10 @@ async function createHarness(
       "tools.approvalMode": "yolo",
       "autolearn.enabled": false,
       "edit.mode": "hashline",
-      ...(options.privateMountedSearch ? { "tools.commands": true, "astGrep.enabled": true } : {}),
+      ...(options.astSearch ? { "tools.commands": options.toolCommands ?? true, "astGrep.enabled": true } : {}),
     }),
-    toolNames: ["read", "write", "edit", "bash", ...(options.todo ? ["todo"] : []), ...(options.privateMountedSearch ? ["ast_grep"] : [])],
-    ...(options.privateMountedSearch ? { mountedToolNames: ["ast_grep"] } : {}),
+    toolNames: ["read", "write", "edit", "bash", ...(options.todo ? ["todo"] : []), ...(options.astSearch ? ["ast_grep"] : [])],
+    ...(options.astSearch ? { mountedToolNames: ["ast_grep"] } : {}),
     ...(options.privateRegistry ? { agentRegistry: new AgentRegistry() } : {}),
     additionalExtensionPaths: [entry],
     disableExtensionDiscovery: true,
@@ -203,11 +203,13 @@ function request(h: Harness, payload: Record<string, unknown>): { toolSourcePath
 const BASH_DIRECTORY_CASES = {
   "bash-stale-cwd": "bash ignores a stale cwd when protecting a relative target",
   "bash-leading-cd": "bash protects a relative target under a leading cd directory",
+  "bash-leading-cd-hash": "bash protects a relative target when the host hoists a leading hash directory",
   "bash-leading-cd-newline": "bash protects a relative target when a leading cd ends at a newline",
   "bash-session-cwd": "bash still protects a session-relative target after a leading cd",
   "bash-virtual-cd": "bash checks host targets from the session directory after a virtual cd",
   "bash-unmounted-tool": "bash checks mutations through a name that is only a top-level tool",
   "bash-private-unmounted-tool": "bash checks mutations through a top-level tool name in a private SDK registry",
+  "bash-private-commands-disabled": "bash checks a discoverable tool name when tool commands are disabled in a private SDK registry",
 };
 
 const CASES: Record<string, string> = {
@@ -241,12 +243,14 @@ async function acceptance(name: string, root: string): Promise<void> {
     await initialize(root, "main");
     await createMany(root, "main", [{ ...decision, title: "Pending choice" }]);
   }
+  const toolCommands = name !== "bash-private-commands-disabled";
   const h = await createHarness(root, {
     sub: name === "subagent",
     entry,
     todo: name === "bash-unmounted-tool" || name === "bash-private-unmounted-tool",
-    privateMountedSearch: name === "bash-private-mounted-search",
-    privateRegistry: name === "bash-private-mounted-search" || name === "bash-private-unmounted-tool",
+    astSearch: name === "bash-private-mounted-search" || !toolCommands,
+    privateRegistry: name === "bash-private-mounted-search" || name === "bash-private-unmounted-tool" || !toolCommands,
+    toolCommands,
   });
   try {
     const sessionId = h.session.sessionManager.getSessionId();
@@ -399,14 +403,17 @@ async function acceptance(name: string, root: string): Promise<void> {
     } else if (Object.hasOwn(BASH_DIRECTORY_CASES, name)) {
       const target = "docs/adr/README.md";
       await initialize(root, "main");
+      if (name === "bash-leading-cd-hash") await symlink(join(root, "docs"), join(root, "#docs"));
       const inputs: Record<string, Record<string, unknown>> = {
         "bash-stale-cwd": { cwd: dirname(root), command: `echo marker > ${target}` },
         "bash-leading-cd": { command: "cd 'docs' && echo marker > adr/README.md" },
+        "bash-leading-cd-hash": { command: "cd #docs && echo marker > adr/README.md" },
         "bash-leading-cd-newline": { command: "\n \tcd 'docs'\necho marker > adr/README.md" },
         "bash-session-cwd": { command: `cd docs; echo marker > ${target}` },
         "bash-virtual-cd": { command: `cd local:// && echo marker > ${target}` },
         "bash-unmounted-tool": { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` },
         "bash-private-unmounted-tool": { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` },
+        "bash-private-commands-disabled": { command: `ast_grep() { command "$@"; }; ast_grep truncate -s 0 ${target}` },
       };
       const input = inputs[name];
       assert(input);

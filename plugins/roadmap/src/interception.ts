@@ -82,9 +82,9 @@ function bashTargets(command: string, toolNames?: ReadonlySet<string>): string[]
 
 function leadingCd(command: string): { path: string; separator: "&&" | ";" } | null {
   const trimmed = command.trimStart();
-  if (!/^cd[ \t]+[^# \t]/.test(trimmed)) return null;
   const parsed = extractLeadingCdTarget(trimmed);
   if (parsed) return parsed;
+  if (!/^cd[ \t]+[^# \t]/.test(trimmed)) return null;
   const newline = trimmed.indexOf("\n");
   if (newline < 0) return null;
   let firstLine = trimmed.slice(0, newline);
@@ -148,8 +148,9 @@ async function managedTargets(
   }
   let cdCwd: string | undefined;
   if (toolName === "bash" && typeof input.command === "string") {
-    paths.push(...bashTargets(input.command, toolNames));
-    const cd = paths.length ? leadingCd(input.command) : null;
+    const nativeCd = extractLeadingCdTarget(input.command);
+    paths.push(...bashTargets(nativeCd?.separator === "&&" ? nativeCd.rest : input.command, toolNames));
+    const cd = paths.length ? (nativeCd ?? leadingCd(input.command)) : null;
     if (cd && !InternalUrlRouter.instance().canHandle(cd.path)) {
       const directory = resolveShellDirectory(cd.path, cwd);
       if (cd.separator === "&&" || (await stat(directory).catch(() => undefined))?.isDirectory()) cdCwd = directory;

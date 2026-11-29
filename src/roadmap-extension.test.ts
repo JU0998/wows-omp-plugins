@@ -205,6 +205,7 @@ async function createHarness(
     mountedAst?: boolean;
     privateRegistry?: boolean;
     todo?: boolean;
+    toolCommands?: boolean;
   } = {},
 ): Promise<Harness> {
   // These imports intentionally exercise the loader boundary after the child's isolated HOME is set.
@@ -219,7 +220,7 @@ async function createHarness(
     sessionManager: SessionManager.create(root, join(root, "sessions")),
     settings: Settings.isolated({
       "tools.approvalMode": "yolo",
-      "tools.commands": true,
+      "tools.commands": options.toolCommands ?? true,
       "astGrep.enabled": options.mountedAst ?? false,
       "autolearn.enabled": false,
       "edit.mode": options.editMode ?? "hashline",
@@ -454,11 +455,14 @@ async function confirmedPreviewBehindLock(
 const BASH_DIRECTORY_CASES = {
   "interception-bash-stale-cwd": "bash ignores a stale cwd when protecting a relative target",
   "interception-bash-leading-cd": "bash protects a relative target under a leading cd directory",
+  "interception-bash-leading-cd-hash": "bash protects a relative target when the host hoists a leading hash directory",
   "interception-bash-leading-cd-newline": "bash protects a relative target when a leading cd ends at a newline",
   "interception-bash-session-cwd": "bash still protects a session-relative target after a leading cd",
   "interception-bash-virtual-cd": "bash checks host targets from the session directory after a virtual cd",
   "interception-bash-unmounted-tool": "bash checks mutations through a name that is only a top-level tool",
   "interception-bash-private-unmounted-tool": "bash checks mutations through a top-level tool name in a private SDK registry",
+  "interception-bash-private-commands-disabled":
+    "bash checks a discoverable tool name when tool commands are disabled in a private SDK registry",
 };
 
 const CASES: Record<string, string> = {
@@ -597,12 +601,15 @@ const FORMAT_ONE_CASES: Readonly<Record<string, true>> = {
 };
 
 async function acceptance(name: string, root: string): Promise<void> {
+  const toolCommands = name !== "interception-bash-private-commands-disabled";
   const h = await createHarness(root, {
     sub: name === "subagent" || name === "subagent-planning" || name === "upgrade-subagent",
     adr: name !== "adr-absent" && name !== "upgrade-auto-no-adr",
     lsp: name === "interception-lsp-rename",
-    mountedAst: name === "interception-bash" || name === "interception-bash-private-mounted-search",
-    privateRegistry: name === "interception-bash-private-mounted-search" || name === "interception-bash-private-unmounted-tool",
+    mountedAst: name === "interception-bash" || name === "interception-bash-private-mounted-search" || !toolCommands,
+    privateRegistry:
+      name === "interception-bash-private-mounted-search" || name === "interception-bash-private-unmounted-tool" || !toolCommands,
+    toolCommands,
     todo: name === "interception-bash-unmounted-tool" || name === "interception-bash-private-unmounted-tool",
     editMode:
       EDIT_MODES.find((mode) => name === `interception-mode-${mode}`) ??
@@ -827,14 +834,17 @@ async function acceptance(name: string, root: string): Promise<void> {
         await rm(path);
       } else if (Object.hasOwn(BASH_DIRECTORY_CASES, name)) {
         const target = "docs/roadmap/README.md";
+        if (name === "interception-bash-leading-cd-hash") await symlink(join(root, "docs"), join(root, "#docs"));
         const inputs: Record<string, Record<string, unknown>> = {
           "interception-bash-stale-cwd": { cwd: dirname(root), command: `echo marker > ${target}` },
           "interception-bash-leading-cd": { command: "cd 'docs' && echo marker > roadmap/README.md" },
+          "interception-bash-leading-cd-hash": { command: "cd #docs && echo marker > roadmap/README.md" },
           "interception-bash-leading-cd-newline": { command: "\n \tcd 'docs'\necho marker > roadmap/README.md" },
           "interception-bash-session-cwd": { command: `cd docs; echo marker > ${target}` },
           "interception-bash-virtual-cd": { command: `cd local:// && echo marker > ${target}` },
           "interception-bash-unmounted-tool": { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` },
           "interception-bash-private-unmounted-tool": { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` },
+          "interception-bash-private-commands-disabled": { command: `ast_grep() { command "$@"; }; ast_grep truncate -s 0 ${target}` },
         };
         const input = inputs[name];
         assert(input);

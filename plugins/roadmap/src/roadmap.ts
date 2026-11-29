@@ -2,10 +2,12 @@ import { readFile, writeFile } from "node:fs/promises";
 import { relative } from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { findScopedSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { magicEditSchema } from "@oh-my-pi/pi-coding-agent/edit/schemas";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { defaultLoadModeForToolName } from "@oh-my-pi/pi-coding-agent/tools/essential-tools";
+import { cfgToolsCommands } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { isMountableAsToolCommand } from "@oh-my-pi/pi-coding-agent/tools/tool-commands";
 
 import { ADR_INSTALL_HINT, AdrConnection } from "#src/adr.ts";
@@ -205,11 +207,16 @@ export default function roadmap(pi: ExtensionAPI): void {
       let toolNames: Set<string> | undefined;
       if (event.toolName === "bash") {
         const session = AgentRegistry.global().get(ctx.agent.id)?.session;
-        toolNames = new Set(
-          session && session.sessionManager === ctx.sessionManager && isLocalAgentSession(session)
-            ? session.getMountedToolCommandNames()
-            : pi.getActiveTools().filter((name) => isMountableAsToolCommand({ name, loadMode: defaultLoadModeForToolName(name) })),
-        );
+        if (session && session.sessionManager === ctx.sessionManager && isLocalAgentSession(session)) {
+          toolNames = new Set(session.getMountedToolCommandNames());
+        } else {
+          const settings = findScopedSettings(ctx.cwd);
+          if (settings && cfgToolsCommands.get(settings)) {
+            toolNames = new Set(
+              pi.getActiveTools().filter((name) => isMountableAsToolCommand({ name, loadMode: defaultLoadModeForToolName(name) })),
+            );
+          }
+        }
       }
       const reason = await interceptionReason(event.toolName, { ...event.input }, ctx.cwd, magic, toolNames);
       if (reason) return { block: true, reason };
