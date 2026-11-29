@@ -430,6 +430,12 @@ async function acceptance(name: string, root: string): Promise<void> {
           assert.match(result.reason ?? "", /adr_manage/);
         }
       }
+      if (name === "bash-leading-cd-hash") {
+        const command = "cd #docs; echo marker > adr/README.md";
+        const result = await h.runner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: name, input: { command } });
+        assert.equal(result?.block, true, command);
+        assert.match(result.reason ?? "", /adr_manage/);
+      }
       if (name === "bash-virtual-cd") {
         assert.equal(
           await h.runner.emitToolCall({

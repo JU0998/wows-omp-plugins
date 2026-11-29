@@ -149,7 +149,14 @@ async function managedTargets(
   let cdCwd: string | undefined;
   if (toolName === "bash" && typeof input.command === "string") {
     const nativeCd = extractLeadingCdTarget(input.command);
-    paths.push(...bashTargets(nativeCd?.separator === "&&" ? nativeCd.rest : input.command, toolNames));
+    const hoistedRest =
+      nativeCd &&
+      (nativeCd.separator === "&&" ||
+        (!InternalUrlRouter.instance().canHandle(nativeCd.path) &&
+          (await stat(resolveShellDirectory(nativeCd.path, cwd)).catch(() => undefined))?.isDirectory()))
+        ? nativeCd.rest
+        : undefined;
+    paths.push(...bashTargets(hoistedRest ?? input.command, toolNames));
     const cd = paths.length ? (nativeCd ?? leadingCd(input.command)) : null;
     if (cd && !InternalUrlRouter.instance().canHandle(cd.path)) {
       const directory = resolveShellDirectory(cd.path, cwd);
