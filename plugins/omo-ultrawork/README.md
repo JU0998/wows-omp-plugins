@@ -73,6 +73,8 @@ OmO's original description: [Dependency graphs: mass-ulw](https://github.com/cod
 - `/ulw-loop pause`, `/ulw-loop resume` and `/ulw-loop stop` control this loop.
 - `/ulw-loop reset` archives the loop's state and evidence. Only you can run it.
 
+If the loop runs out of tokens, it stays paused. Raise its budget with `/goal budget <tokens>` or remove the limit with `/goal budget off`, then run `/ulw-loop resume`.
+
 The loop finishes only when every current criterion has evidence, the work has been checked on the real surface or in the source, and a separate reviewer has passed it. Stopping is not success, and it does not stop subagents that are already running. In a Git repository, the loop can only record evidence and finish when tracked files have no uncommitted changes; it never stashes or resets your work.
 
 One session holds one loop. A finished loop is read-only, so start a new session for unrelated work. Turning off `/ulw` does not stop a loop.

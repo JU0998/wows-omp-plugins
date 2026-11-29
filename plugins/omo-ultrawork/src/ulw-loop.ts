@@ -289,14 +289,17 @@ export function registerLoop(pi: ExtensionAPI, host: LoopHost): LoopIntegration 
     const created = await goalChange(ctx, () =>
       canResume ? session.goalRuntime.resumeGoal() : session.goalRuntime.createGoal({ objective: state.driver.pendingObjective }),
     );
+    const budgetLimited = created.goal.status === "budget-limited";
+    const budgetMessage =
+      "The loop is paused because its goal has exhausted its token budget. Raise the budget with /goal budget <tokens> or clear it with /goal budget off, then run /ulw-loop resume.";
     try {
       rememberDriver(ctx, state, created.goal.id);
       await store.update((saved) => {
         requireState(saved);
         saved.driver.goalId = created.goal.id;
-        saved.status = "active";
-        saved.pauseReason = undefined;
-        event(saved, "resumed", { goalId: created.goal.id });
+        saved.status = budgetLimited ? "paused" : "active";
+        saved.pauseReason = budgetLimited ? budgetMessage : undefined;
+        if (!budgetLimited) event(saved, "resumed", { goalId: created.goal.id });
         return { state: saved, result: undefined };
       });
     } catch (error) {
@@ -304,6 +307,7 @@ export function registerLoop(pi: ExtensionAPI, host: LoopHost): LoopIntegration 
       throw error;
     }
     show(ctx, await store.load());
+    requireLoop(!budgetLimited, "ULW_LOOP_BUDGET_LIMITED", budgetMessage);
   };
   const suspend = async (ctx: ExtensionContext, op: "pause" | "stop", reason?: string): Promise<void> => {
     const session = main(ctx);

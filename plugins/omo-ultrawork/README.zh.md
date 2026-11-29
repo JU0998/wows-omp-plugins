@@ -73,6 +73,8 @@ OmO 的原始介绍：[Dependency graphs: mass-ulw](https://github.com/code-yeon
 - `/ulw-loop pause`、`/ulw-loop resume` 和 `/ulw-loop stop` 控制这个循环。
 - `/ulw-loop reset` 归档循环的状态和证据，只能由你本人运行。
 
+耗尽 token 预算后，循环会保持暂停。用 `/goal budget <tokens>` 提高预算，或用 `/goal budget off` 取消上限，再运行 `/ulw-loop resume`。
+
 只有每条现行标准都有证据、工作已在真实界面或源码中检查过，并且另一位评审者给出通过，循环才算完成。停止不等于成功，也不会停掉已经在跑的子代理。在 Git 仓库中，只有已跟踪的文件没有未提交的改动时，循环才能记录证据和完成；它绝不会替你 stash 或重置改动。
 
 一个会话只有一个循环。完成的循环变为只读，做无关的工作请开新会话。关闭 `/ulw` 不会停止循环。

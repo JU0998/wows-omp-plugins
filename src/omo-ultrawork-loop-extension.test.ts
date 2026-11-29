@@ -252,6 +252,30 @@ async function scenario(name: string, root: string): Promise<void> {
       assert(h.requests.at(-1)?.includes("ephemeral no-session snapshot (not durable)"));
       return;
     }
+    if (name === "resume keeps the loop paused when its goal budget is exhausted") {
+      await command(h, "Retain bytes");
+      const state = h.session.getGoalModeState();
+      assert(state);
+      h.session.setGoalModeState({ ...state, goal: { ...state.goal, tokensUsed: 10 } });
+      await command(h, "pause");
+      await h.session.goalRuntime.onBudgetMutated(10);
+      const eventsBefore = (await store(h, cwd).load())?.events;
+
+      await command(h, "resume");
+
+      assert.equal(h.session.getGoalModeState()?.goal.status, "budget-limited");
+      const saved = await store(h, cwd).load();
+      assert.equal(saved?.status, "paused", "exhausted budget must not reactivate the durable loop");
+      assert.deepEqual(saved?.events, eventsBefore);
+      assert.match(h.messages.at(-1) ?? "", /raise.*budget.*clear/i);
+      assert.equal((await call(h, { op: "resume" })).ok, false);
+
+      await h.session.goalRuntime.onBudgetMutated(undefined);
+      await command(h, "resume");
+      assert.equal((await store(h, cwd).load())?.status, "active");
+      assert.equal((await store(h, cwd).load())?.events.at(-1)?.kind, "resumed");
+      return;
+    }
     if (name === "ownership") {
       h.session.setPlanModeState({ enabled: true, planFilePath: join(cwd, "plan.md") });
       await command(h, "Retain bytes");
@@ -562,6 +586,7 @@ if (process.env[CHILD_ENV]) {
     for (const name of [
       "lifecycle",
       "ownership",
+      "resume keeps the loop paused when its goal budget is exhausted",
       "in-memory",
       "recovery",
       "corrupt",
