@@ -75,7 +75,7 @@ interface Harness {
   getAllTools: () => Array<{ name: string; sourceInfo?: { source: string; path: string } }>;
 }
 
-async function createHarness(root: string, options: { sub?: boolean; entry?: string } = {}): Promise<Harness> {
+async function createHarness(root: string, options: { sub?: boolean; entry?: string; todo?: boolean } = {}): Promise<Harness> {
   // These imports intentionally exercise the loader boundary after the child's isolated HOME is set.
   const { createAgentSession, initTheme, SessionManager } = await import("@oh-my-pi/pi-coding-agent");
   const { Settings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
@@ -88,7 +88,7 @@ async function createHarness(root: string, options: { sub?: boolean; entry?: str
     agentDir: join(root, "agent"),
     sessionManager: SessionManager.create(root, join(root, "sessions")),
     settings: Settings.isolated({ "tools.approvalMode": "yolo", "autolearn.enabled": false, "edit.mode": "hashline" }),
-    toolNames: ["read", "write", "edit", "bash"],
+    toolNames: ["read", "write", "edit", "bash", ...(options.todo ? ["todo"] : [])],
     additionalExtensionPaths: [entry],
     disableExtensionDiscovery: true,
     enableMCP: false,
@@ -189,9 +189,18 @@ function request(h: Harness, payload: Record<string, unknown>): { toolSourcePath
   return reply;
 }
 
+const BASH_DIRECTORY_CASES = {
+  "bash-stale-cwd": "bash ignores a stale cwd when protecting a relative target",
+  "bash-leading-cd": "bash protects a relative target under a leading cd directory",
+  "bash-session-cwd": "bash still protects a session-relative target after a leading cd",
+  "bash-virtual-cd": "bash checks host targets from the session directory after a virtual cd",
+  "bash-unmounted-tool": "bash checks mutations through a name that is only a top-level tool",
+};
+
 const CASES: Record<string, string> = {
   handshake: "the service answers only its own session through a symlinked install and exposes a working v1 api",
   interception: "an initialized repository blocks native docs/adr mutations and allows other files",
+  ...BASH_DIRECTORY_CASES,
   "interception-legacy": "a legacy roadmap ADR index protects docs/adr and the tools read it",
   uninitialized: "an uninitialized repository injects nothing, allows docs/adr writes and refuses tools and unmanaged init",
   tools: "tools list, detail, manage and check ADRs, inject a bounded summary and publish the sidecar",
@@ -217,7 +226,7 @@ async function acceptance(name: string, root: string): Promise<void> {
     await initialize(root, "main");
     await createMany(root, "main", [{ ...decision, title: "Pending choice" }]);
   }
-  const h = await createHarness(root, { sub: name === "subagent", entry });
+  const h = await createHarness(root, { sub: name === "subagent", entry, todo: name === "bash-unmounted-tool" });
   try {
     const sessionId = h.session.sessionManager.getSessionId();
     if (name === "handshake") {
@@ -366,6 +375,33 @@ async function acceptance(name: string, root: string): Promise<void> {
       // A corrupt marker must not downgrade to an unprotected repository.
       await writeFile(join(root, "docs/adr/README.md"), "---\nformat: 99\nadr: { format: 99 }\n---\n");
       await assert.rejects(write.execute("invalid-marker", { path: "docs/adr/x.md", content: "bad" }), /could not validate/);
+    } else if (Object.hasOwn(BASH_DIRECTORY_CASES, name)) {
+      await initialize(root, "main");
+      const target = "docs/adr/README.md";
+      const input =
+        name === "bash-stale-cwd"
+          ? { cwd: dirname(root), command: `echo marker > ${target}` }
+          : name === "bash-leading-cd"
+            ? { command: "cd 'docs' && echo marker > adr/README.md" }
+            : name === "bash-session-cwd"
+              ? { command: `cd docs; echo marker > ${target}` }
+              : name === "bash-virtual-cd"
+                ? { command: `cd local:// && echo marker > ${target}` }
+                : { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` };
+      const result = await h.runner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: name, input });
+      assert.equal(result?.block, true);
+      assert.match(result.reason ?? "", /adr_manage/);
+      if (name === "bash-virtual-cd") {
+        assert.equal(
+          await h.runner.emitToolCall({
+            type: "tool_call",
+            toolName: "bash",
+            toolCallId: "virtual-ordinary",
+            input: { command: "cd local:// && echo marker > ordinary.md" },
+          }),
+          undefined,
+        );
+      }
     } else if (name === "interception-legacy") {
       await mkdir(join(root, "docs/adr"), { recursive: true });
       await writeFile(join(root, "docs/adr/README.md"), LEGACY_INDEX.replace(/\| ADR-0002 [^\n]*\n/, ""));

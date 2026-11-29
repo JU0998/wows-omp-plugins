@@ -196,7 +196,14 @@ async function git(root: string, args: string[]): Promise<string> {
 
 async function createHarness(
   root: string,
-  options: { sub?: boolean; editMode?: (typeof EDIT_MODES)[number] | "magic"; lsp?: boolean; adr?: boolean; mountedAst?: boolean } = {},
+  options: {
+    sub?: boolean;
+    editMode?: (typeof EDIT_MODES)[number] | "magic";
+    lsp?: boolean;
+    adr?: boolean;
+    mountedAst?: boolean;
+    todo?: boolean;
+  } = {},
 ): Promise<Harness> {
   // These imports intentionally exercise the loader boundary after the child's isolated HOME is set.
   const { createAgentSession, initTheme, SessionManager } = await import("@oh-my-pi/pi-coding-agent");
@@ -216,7 +223,16 @@ async function createHarness(
       "edit.mode": options.editMode ?? "hashline",
       ...(options.editMode === "magic" ? { "edit.magic.model": "unavailable-regression-fixture-model" } : {}),
     }),
-    toolNames: ["read", "write", "edit", "ast_edit", "bash", ...(options.lsp ? ["lsp"] : []), ...(options.mountedAst ? ["ast_grep"] : [])],
+    toolNames: [
+      "read",
+      "write",
+      "edit",
+      "ast_edit",
+      "bash",
+      ...(options.lsp ? ["lsp"] : []),
+      ...(options.mountedAst ? ["ast_grep"] : []),
+      ...(options.todo ? ["todo"] : []),
+    ],
     ...(options.mountedAst ? { mountedToolNames: ["ast_grep", "ast_edit"] } : {}),
     additionalExtensionPaths: options.adr === false ? [ENTRY] : [ENTRY, ADR_ENTRY],
     disableExtensionDiscovery: true,
@@ -432,11 +448,20 @@ async function confirmedPreviewBehindLock(
   return { receipt: await pending, preview };
 }
 
+const BASH_DIRECTORY_CASES = {
+  "interception-bash-stale-cwd": "bash ignores a stale cwd when protecting a relative target",
+  "interception-bash-leading-cd": "bash protects a relative target under a leading cd directory",
+  "interception-bash-session-cwd": "bash still protects a session-relative target after a leading cd",
+  "interception-bash-virtual-cd": "bash checks host targets from the session directory after a virtual cd",
+  "interception-bash-unmounted-tool": "bash checks mutations through a name that is only a top-level tool",
+};
+
 const CASES: Record<string, string> = {
   interception: "initialized repositories block native mutators and allow other files",
   patch: "the real apply_patch edit mode is intercepted",
   "interception-magic": "magic edits protect each managed root in single-file and mixed requests while allowing other files",
   "interception-bash": "bash distinguishes mounted tool arguments from shell mutations and guards wrapped AST edits",
+  ...BASH_DIRECTORY_CASES,
   "interception-lsp-rename": "LSP symbol rename identifiers are not paths while managed file renames remain blocked",
   "interception-dangling": "dangling-symlink writes protect nonexistent managed targets but allow unmanaged targets",
   "interception-globs": "partial-name ast_edit globs protect managed directories",
@@ -570,6 +595,7 @@ async function acceptance(name: string, root: string): Promise<void> {
     adr: name !== "adr-absent" && name !== "upgrade-auto-no-adr",
     lsp: name === "interception-lsp-rename",
     mountedAst: name === "interception-bash",
+    todo: name === "interception-bash-unmounted-tool",
     editMode:
       EDIT_MODES.find((mode) => name === `interception-mode-${mode}`) ??
       (name === "interception-magic"
@@ -769,6 +795,32 @@ async function acceptance(name: string, root: string): Promise<void> {
           assert.match(JSON.stringify(edited.content), reason);
           assert.equal(await readFile(join(root, path), "utf8"), source);
           await rm(join(root, path));
+        }
+      } else if (Object.hasOwn(BASH_DIRECTORY_CASES, name)) {
+        const target = "docs/roadmap/README.md";
+        const input =
+          name === "interception-bash-stale-cwd"
+            ? { cwd: dirname(root), command: `echo marker > ${target}` }
+            : name === "interception-bash-leading-cd"
+              ? { command: "cd 'docs' && echo marker > roadmap/README.md" }
+              : name === "interception-bash-session-cwd"
+                ? { command: `cd docs; echo marker > ${target}` }
+                : name === "interception-bash-virtual-cd"
+                  ? { command: `cd local:// && echo marker > ${target}` }
+                  : { command: `todo() { command "$@"; }; todo truncate -s 0 ${target}` };
+        const result = await h.runner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: name, input });
+        assert.equal(result?.block, true);
+        assert.match(result.reason ?? "", /roadmap_stage/);
+        if (name === "interception-bash-virtual-cd") {
+          assert.equal(
+            await h.runner.emitToolCall({
+              type: "tool_call",
+              toolName: "bash",
+              toolCallId: "virtual-ordinary",
+              input: { command: "cd local:// && echo marker > ordinary.md" },
+            }),
+            undefined,
+          );
         }
       } else if (name === "interception-lsp-rename") {
         const lsp = h.session.getToolByName("lsp");

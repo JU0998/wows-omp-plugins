@@ -130,6 +130,8 @@ Repositories without the initialization marker are unaffected. A validation, pat
 | `lsp` | File-named `rename` and applied `code_actions` via `file`; `rename_file` via both `file` and `new_name`. Symbol-rename `new_name` is an identifier, not a path. Files inside a cross-file workspace edit are not inspected individually. |
 | `bash` | Best-effort static detection of paths after redirections (`>`, `>>`), `tee`, `mv`, `cp`, `rm`, in-place `sed` and `truncate`. |
 
+For Bash, the guard checks relative paths from the session directory and from any leading literal `cd` directory. When the leading `cd` names an internal URL, the guard uses only the session directory for host paths. It ignores `cd` later in the command. Arguments to tools mounted as Bash commands are handled by those tools' own checks. Shell redirections are still checked by the Bash guard.
+
 The hook does not intercept `eval`, `ctx_execute*`, editors launched from bash, or other programs that write files. Shell variables, substitutions and indirect writes can evade the bash matching, and broad directory or glob candidates can be blocked conservatively. Hardlink checks cover existing named targets only; they do not enumerate aliases inside an unrelated directory or glob, or anticipate a link created by a later shell statement.
 
 When you edit body text yourself, keep the front matter, managed comment, fixed headings and generated-block delimiters. `check` reports unsupported stored HTML, reference definitions, Setext and thematic-break lines, quotes, container fences and ambiguous indentation as structure errors it cannot fix, with a repair hint. Closed top-level fences are masked when locating fixed headings; an unclosed fence is a structure error.

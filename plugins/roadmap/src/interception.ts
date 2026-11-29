@@ -2,6 +2,9 @@ import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "no
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { magicEditPaths } from "@oh-my-pi/pi-coding-agent/edit/magic";
+import { InternalUrlRouter } from "@oh-my-pi/pi-coding-agent/internal-urls";
+import { resolveShellDirectory } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
+import { extractLeadingCdTarget } from "@oh-my-pi/pi-coding-agent/tools/shell-tokenize";
 
 import { loadRepo } from "#src/documents.ts";
 import { discoverRepo, type GitRepo } from "#src/git.ts";
@@ -120,23 +123,26 @@ async function managedTargets(
     if (typeof input.file === "string") paths.push(input.file);
     if (input.action === "rename_file" && typeof input.new_name === "string") paths.push(input.new_name);
   }
+  let cdCwd: string | undefined;
   if (toolName === "bash" && typeof input.command === "string") {
     paths.push(...bashTargets(input.command, toolNames));
-    if (typeof input.cwd === "string") cwd = resolveToCwd(input.cwd, cwd);
+    const cd = paths.length ? extractLeadingCdTarget(input.command) : null;
+    if (cd && !InternalUrlRouter.instance().canHandle(cd.path)) cdCwd = resolveShellDirectory(cd.path, cwd);
   }
-  return [
-    ...new Set(
-      paths
-        .map((path) => (toolName === "write" ? unwrapHashlineHeaderPath(path) : path))
-        .filter((path) => path && (!/^@?[a-z][a-z\d+.-]*:\/\//i.test(path) || /^@?file:\/\//i.test(path)))
-        .map((path) => {
-          const absolute = resolveToCwd(path, cwd);
-          if (toolName !== "ast_edit" && toolName !== "bash") return absolute;
-          const pattern = absolute.search(/[*?[\]{}]/);
-          return pattern < 0 ? absolute : absolute.slice(0, absolute.lastIndexOf(sep, pattern) + 1);
-        }),
-    ),
-  ];
+  const projectPath = (path: string, base: string): string => {
+    const absolute = resolveToCwd(path, base);
+    if (toolName !== "ast_edit" && toolName !== "bash") return absolute;
+    const pattern = absolute.search(/[*?[\]{}]/);
+    return pattern < 0 ? absolute : absolute.slice(0, absolute.lastIndexOf(sep, pattern) + 1);
+  };
+  const candidates = new Set<string>();
+  for (const raw of paths) {
+    const path = toolName === "write" ? unwrapHashlineHeaderPath(raw) : raw;
+    if (!path || (/^@?[a-z][a-z\d+.-]*:\/\//i.test(path) && !/^@?file:\/\//i.test(path))) continue;
+    candidates.add(projectPath(path, cwd));
+    if (cdCwd !== undefined && cdCwd !== cwd && !isAbsolute(path)) candidates.add(projectPath(path, cdCwd));
+  }
+  return [...candidates];
 }
 
 function resolvedPath(path: string, links?: Set<string>): string {
