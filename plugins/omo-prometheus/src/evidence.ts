@@ -119,6 +119,11 @@ const DISPATCH_REJECTIONS = [
   /^The task tool uses `outputSchema`; rename the stale `schema` field\.$/,
 ];
 
+const MODEL_SELECTOR_REJECTIONS = [
+  /^Per-call model is disabled for task calls \(task\.perCallModel: [^)]+\)\. Omit model to use the agent's configured model\.$/,
+  /^(?:The call|Task \d+(?: \(`[^`]+`\))?) has an invalid `model` value .+\. Use one exact provider\/model-id selector, optionally followed by a supported :level\. Role aliases, patterns, and candidate arrays are not accepted\.$/,
+];
+
 // task/index.ts uses the flat error prefix for both policy rejection and launch failure.
 const FLAT_PREFLIGHT_REJECTIONS = [
   /^Invalid (?:caller|strict (?:caller|effective)) output schema: \S/,
@@ -130,7 +135,8 @@ const FLAT_PREFLIGHT_REJECTIONS = [
   /^Subagent (?:isolation, apply, and merge controls are unavailable in plan mode|isolated execution requires task\.isolation\.enabled; it is currently false)\.$/,
   /^Eval-defined tools (?:are unavailable in plan mode|are disabled; set eval\.tools\.enabled=true to expose them to subagents)\.$/,
   /^Unknown eval tool\(s\): .+\. Define them with @tool /,
-  /^Per-call model (?:is disabled for task calls \(task\.perCallModel:|conflicts with (?:task\.agentModelOverrides|the user's `\^model:level` tag) for agent) /,
+  /^Per-call model conflicts with (?:task\.agentModelOverrides|the user's `\^model:level` tag) for agent "[^"]+"\. Omit model to use the (?:configured override|tagged model and effort)\.$/,
+  /^Per-call model \S+ is not approved for agent "[^"]+": use a model named by a chat role configured outside project settings,/,
   /^`model` "[^"]+" is a .+ model; a subagent needs a chat model\.$/,
   /^No available model matches `model` "[^"]+"\. Use the exact provider\/model-id and a supported thinking level\./,
 ];
@@ -140,9 +146,11 @@ function nativeDispatchRejected(text: string, details: unknown): boolean {
   if (DISPATCH_REJECTIONS.some((pattern) => pattern.test(text))) return true;
   if (!object(details) || details.projectAgentsDir !== null || details.totalDurationMs !== 0) return false;
   if (!Array.isArray(details.results) || details.results.length !== 0) return false;
-  if (!text.startsWith(FLAT_TASK_ERROR_PREFIX)) return /^Task [\s\S]+? failed preflight: \S/.test(text);
-  const reason = text.slice(FLAT_TASK_ERROR_PREFIX.length);
-  return FLAT_PREFLIGHT_REJECTIONS.some((pattern) => pattern.test(reason));
+  const reason = text.startsWith(FLAT_TASK_ERROR_PREFIX) ? text.slice(FLAT_TASK_ERROR_PREFIX.length) : undefined;
+  if (MODEL_SELECTOR_REJECTIONS.some((pattern) => pattern.test(reason ?? text))) return true;
+  return reason === undefined
+    ? /^Task [\s\S]+? failed preflight: \S/.test(text)
+    : FLAT_PREFLIGHT_REJECTIONS.some((pattern) => pattern.test(reason));
 }
 
 const TASK_RESULT_CLOSE = "\n</task-result>";

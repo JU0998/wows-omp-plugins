@@ -1574,13 +1574,48 @@ async function scenario(name: string, root: string): Promise<void> {
     assert.equal((await row("T1")).status, "done");
     return;
   }
-  if (name === "retry-single-policy-preflight" || name === "retry-batch-policy-preflight") {
+  if (
+    [
+      "retry-single-policy-preflight",
+      "retry-batch-policy-preflight",
+      "retry-unapproved-model-preflight",
+      "retry-disabled-model-validation",
+      "retry-invalid-model-validation",
+    ].includes(name)
+  ) {
     const { TaskTool } = await import("@oh-my-pi/pi-coding-agent/task");
-    const { cfgTaskBatch } = await import("@oh-my-pi/pi-coding-agent/task/settings");
+    const { cfgTaskBatch, cfgTaskPerCallModel, cfgTaskPerCallModelAllow } = await import("@oh-my-pi/pi-coding-agent/task/settings");
     const batch = name === "retry-batch-policy-preflight";
+    const unapproved = name === "retry-unapproved-model-preflight";
+    const disabled = name === "retry-disabled-model-validation";
+    const invalidSelector = name === "retry-invalid-model-validation";
+    const selector = "openai/fixture-unapproved";
     cfgTaskBatch.override(settings, batch);
-    const task = TaskTool.withAgents({ cwd: root, settings, getSessionSpawns: () => "*" } as ToolSession, []);
+    const session = { cwd: root, settings, hasUI: false, getSessionSpawns: () => "*", getSessionFile: () => null };
+    if (unapproved) {
+      const { buildModel } = await import("@oh-my-pi/pi-catalog/build");
+      const models = [
+        buildModel({
+          api: "openai-completions",
+          provider: "openai",
+          id: "fixture-unapproved",
+          name: "Unapproved model fixture",
+          baseUrl: "https://example.invalid/v1",
+          input: ["text"],
+          contextWindow: 4096,
+          maxTokens: 512,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }),
+      ];
+      cfgTaskPerCallModelAllow.override(settings, ["openai/fixture-approved"]);
+      Object.assign(session, {
+        modelRegistry: { getAvailable: () => models, getAll: () => models, isBackgroundRefreshPending: () => false },
+      });
+    }
+    cfgTaskPerCallModel.override(settings, unapproved || invalidSelector ? "on" : "off");
+    const task = TaskTool.withAgents(session, []);
     const prepared = await prepare("T1", (input) => {
+      if (unapproved || disabled || invalidSelector) return { ...input, model: invalidSelector ? "openai/*" : selector };
       const invalid = { ...input, outputSchema: "{broken" };
       return batch ? { context: "Implement the prerequisite", tasks: [invalid] } : invalid;
     });
@@ -1588,7 +1623,11 @@ async function scenario(name: string, root: string): Promise<void> {
     assert.equal(result.isError, true);
     const message = result.content[0];
     assert(message?.type === "text");
-    assert.match(message.text, /Invalid caller output schema/);
+    if (unapproved)
+      assert.match(message.text, /^Task execution failed: Per-call model openai\/fixture-unapproved is not approved for agent /);
+    else if (disabled) assert.match(message.text, /^Per-call model is disabled for task calls /);
+    else if (invalidSelector) assert.match(message.text, /^The call has an invalid `model` value /);
+    else assert.match(message.text, /Invalid caller output schema/);
     await hook("tool_result", { ...result, toolName: "task", toolCallId: prepared.toolCallId, input: prepared.input });
     ok(
       await call({
@@ -1597,7 +1636,7 @@ async function scenario(name: string, root: string): Promise<void> {
         failureClass: "harness",
         check: "native task preflight",
         firstError: message.text,
-        evidence: "Inspected the native rejection of an invalid output schema before dispatch",
+        evidence: "Inspected the native validation rejection before dispatch",
       }),
     );
     const current = await row("T1");
@@ -4127,6 +4166,36 @@ async function scenario(name: string, root: string): Promise<void> {
     assert.equal(settings.getProvenance(cfgTaskIsolationApply), "global");
     return;
   }
+  if (name === "isolation-enforced-between-dispatches") {
+    const { cfgTaskIsolationApply, cfgTaskIsolationEnabled, cfgTaskIsolationMerge } = await import(
+      "@oh-my-pi/pi-coding-agent/task/settings"
+    );
+    const { resolveEffectiveSubagentPolicy } = await import("@oh-my-pi/pi-coding-agent/task/structured-subagent");
+    assert.equal(Bun.spawnSync(["git", "init", "-q"], { cwd: root }).exitCode, 0);
+    cfgTaskIsolationEnabled.override(settings, true);
+    const isolated = (input: Record<string, unknown>) => ({ ...input, isolated: true });
+    const policyFor = (prepared: PreparedAssignment) =>
+      resolveEffectiveSubagentPolicy({
+        session: { cwd: root, settings, hasUI: false, getSessionSpawns: () => "*", getSessionFile: () => null },
+        invocationKind: "task",
+        assignment: String(prepared.input.task),
+        agent: prepared.item.dispatchAgent,
+        isolation: { requested: true },
+      });
+    const first = await prepare("T1", isolated);
+    cfgTaskIsolationApply.set(settings, false);
+    assert.equal((await policyFor(first)).applyChanges, true);
+    cfgTaskIsolationApply.override(settings, false);
+    cfgTaskIsolationMerge.override(settings, "patch");
+    const policy = await policyFor(await prepare("T3", isolated));
+    assert.deepEqual({ merge: policy.mergeMode, apply: policy.applyChanges }, { merge: "branch", apply: true });
+    await commands.get("atlas")?.("exit", ctx);
+    assert.equal(cfgTaskIsolationMerge.get(settings), "patch");
+    assert.equal(settings.getProvenance(cfgTaskIsolationMerge), "default");
+    assert.equal(cfgTaskIsolationApply.get(settings), false);
+    assert.equal(settings.getProvenance(cfgTaskIsolationApply), "global");
+    return;
+  }
   if (name === "isolation-apply-only") {
     // Host modules load only inside the isolated child process, after HOME is private.
     const { cfgTaskIsolationApply, cfgTaskIsolationEnabled, cfgTaskIsolationMerge } = await import(
@@ -4138,9 +4207,9 @@ async function scenario(name: string, root: string): Promise<void> {
     cfgTaskIsolationApply.override(settings, false);
     await prepare("T1", (input) => ({ ...input, isolated: true }));
     assert.equal(cfgTaskIsolationMerge.get(settings), "branch");
-    assert.equal(settings.getProvenance(cfgTaskIsolationMerge), "global");
     assert.equal(cfgTaskIsolationApply.get(settings), true);
     await commands.get("atlas")?.("exit", ctx);
+    assert.equal(settings.getProvenance(cfgTaskIsolationMerge), "global");
     assert.equal(cfgTaskIsolationApply.get(settings), false);
     assert.equal(settings.getProvenance(cfgTaskIsolationApply), "runtime");
     return;
@@ -4536,6 +4605,7 @@ if (process.env[CHILD_ENV]) {
       "atlas-no-bash",
       "isolation-required",
       "isolation-apply-only",
+      "isolation-enforced-between-dispatches",
       "non-git-workspace",
       "atlas-git",
       "discover",
@@ -4548,6 +4618,9 @@ if (process.env[CHILD_ENV]) {
       "retry-context-validation",
       "retry-single-policy-preflight",
       "retry-batch-policy-preflight",
+      "retry-unapproved-model-preflight",
+      "retry-disabled-model-validation",
+      "retry-invalid-model-validation",
       "retry-native-launch-failure",
       "retry-post-spawn",
       "retry-ambiguous-spawn",
