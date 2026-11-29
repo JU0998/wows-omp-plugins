@@ -104,7 +104,7 @@ Turn on `commentChecker` and, after every file edit the agent makes, the plugin 
 
 You only need Bun: the plugin runs `@code-yeongyu/comment-checker@0.8.2` with `bun x`, which downloads about 52 MB the first time. To use your own build, set `commentCheckerPath`.
 
-Turning it on makes OMP stop starting some file reads and subagents early for the rest of the session. Tasks still run in parallel. Turning it off again only takes effect after you reload.
+Turning it on makes OMP stop starting subagents early for the rest of the session. Tasks still run in parallel. Turning it off again only takes effect after you reload.
 
 ### Suggestions to generate `AGENTS.md` guidance
 

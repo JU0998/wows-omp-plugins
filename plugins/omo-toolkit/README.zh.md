@@ -104,7 +104,7 @@ omp plugin install omo-toolkit@wows-omp-plugins
 
 你只需要 Bun：插件用 `bun x` 运行 `@code-yeongyu/comment-checker@0.8.2`，第一次会下载约 52 MB。想用自己构建的版本，就设置 `commentCheckerPath`。
 
-打开它之后，在这个会话剩下的时间里，OMP 不再提前启动部分文件读取和子代理，但任务仍会并行运行。再关掉它，要重新加载后才生效。
+打开它之后，在这个会话剩下的时间里，OMP 不再提前启动子代理，但任务仍会并行运行。再关掉它，要重新加载后才生效。
 
 ### 建议生成 `AGENTS.md` 指引
 

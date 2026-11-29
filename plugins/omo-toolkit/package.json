@@ -16,7 +16,7 @@
       "commentChecker": {
         "type": "boolean",
         "default": false,
-        "description": "Check successful file mutations with comment-checker; disables speculative reads and early task launch for this session; reload required"
+        "description": "Check successful file mutations with comment-checker; disables early task launch for this session; reload required"
       },
       "commentCheckerPath": {
         "type": "string",
