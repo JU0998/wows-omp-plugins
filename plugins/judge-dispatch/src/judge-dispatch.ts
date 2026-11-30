@@ -17,6 +17,7 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { type AgentDefinition, discoverAgents, isReadOnlyAgent } from "@oh-my-pi/pi-coding-agent/task";
 import { resolveSpawnPolicy } from "@oh-my-pi/pi-coding-agent/task/spawn-policy";
+import { canSpawnAtDepth } from "@oh-my-pi/pi-coding-agent/task/types";
 import { resolveEvalBackends } from "@oh-my-pi/pi-coding-agent/tools/eval-backends";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools/registry";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
@@ -156,6 +157,7 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
   const blockedAgent = process.env.PI_BLOCKED_AGENT?.trim();
   const disabledAgents = readHostSetting(settings, "task.disabledAgents") as readonly string[];
   const modelOverrides = readHostSetting(settings, "task.agentModelOverrides") as Record<string, string | string[] | undefined>;
+  const canDelegate = canSpawnAtDepth(readHostSetting(settings, "task.maxRecursionDepth") as number, ctx.agent.depth + 1);
   const activeModelPattern = ctx.model ? formatModelStringWithRouting(ctx.model) : undefined;
   const { python, js } = resolveEvalBackends({ settings } as ToolSession);
 
@@ -164,12 +166,18 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
     .map((name) => byName.get(name))
     .filter((agent): agent is AgentDefinition => agent !== undefined)
     .map((agent) => {
-      const policy = resolveSpawnPolicy(agent.spawns === "*" ? "*" : (agent.spawns?.join(",") ?? ""));
-      const hasReachableTarget =
-        policy.allowedAgents === null ||
-        policy.allowedAgents.some((name) => name !== blockedAgent && byName.has(name) && !disabledAgents.includes(name));
-      const spawnGrant = hasReachableTarget ? "available" : agent.spawns?.length ? "unavailable" : "none";
+      let spawnGrant: RoutingCandidate["spawnGrant"] = "none";
       let tools = agent.tools;
+      if (canDelegate) {
+        const policy = resolveSpawnPolicy(agent.spawns === "*" ? "*" : (agent.spawns?.join(",") ?? ""));
+        const hasReachableTarget =
+          policy.allowedAgents === null ||
+          policy.allowedAgents.some((name) => name !== blockedAgent && byName.has(name) && !disabledAgents.includes(name));
+        spawnGrant = hasReachableTarget ? "available" : agent.spawns?.length ? "unavailable" : "none";
+      } else if (tools?.includes("task")) {
+        tools = tools.filter((tool) => tool !== "task");
+      }
+      const readOnly = isReadOnlyAgent(tools === agent.tools ? agent : { ...agent, tools });
       // OMP task/executor.ts expands the frontmatter `exec` alias using the configured eval backends.
       if (tools?.includes("exec")) {
         tools = tools.filter((tool) => tool !== "exec");
@@ -180,7 +188,7 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
         name: agent.name,
         description: agent.description,
         source: agent.source,
-        readOnly: isReadOnlyAgent(agent),
+        readOnly,
         spawnGrant,
         tools,
         taggedModel: taggedModels.has(agent.name),

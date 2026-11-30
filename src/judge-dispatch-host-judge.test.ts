@@ -39,6 +39,7 @@ interface SessionSpec {
   description?: string;
   parentSpawns?: string;
   disabledAgents?: string[];
+  depth?: number;
   maxDepth?: number;
   batch?: boolean;
   inputs?: Record<string, unknown>[];
@@ -237,6 +238,7 @@ async function executeChildScenario(scenario: ChildScenario): Promise<ChildRepor
 
       const context = {
         cwd: session.project,
+        agent: { depth: session.depth ?? 0 },
         ui: {
           notify(message: unknown, level?: unknown) {
             report.notifications.push({ message, level });
@@ -269,6 +271,7 @@ async function executeChildScenario(scenario: ChildScenario): Promise<ChildRepor
           hasUI: false,
           getSessionFile: () => null,
           settings,
+          taskDepth: session.depth ?? 0,
           getSessionSpawns: () => session.parentSpawns ?? "*",
           getSessionAgents,
           modelRegistry: registry,
@@ -627,6 +630,7 @@ async function registerTests(): Promise<void> {
               inputs: [input],
               parentSpawns: "task,dispatcher,sonic,named-grant,missing-grant,disabled-grant,blocked-grant,security-reviewer",
               disabledAgents: ["scout"],
+              maxDepth: 2,
             },
           ],
           response: "success",
@@ -640,6 +644,48 @@ async function registerTests(): Promise<void> {
           "named-grant",
           "task",
         ]);
+      });
+    });
+
+    test.each([
+      ["delegator", "reader"],
+      ["reader", "delegator"],
+    ])("routes %s to %s only when the child reaches the delegation cap", async (requestedAgent, replacement) => {
+      await withProjects([{}], async ([project]) => {
+        if (!project) throw new Error("missing project");
+        const agents = join(project, ".omp", "agents");
+        await mkdir(agents, { recursive: true });
+        await Bun.write(join(agents, "reader.md"), "---\nname: reader\ndescription: Read the report\ntools: read\n---\nRead the report.");
+        await Bun.write(
+          join(agents, "delegator.md"),
+          "---\nname: delegator\ndescription: Read the report\ntools: read, task\nspawns: reviewer\n---\nRead the report.",
+        );
+        await Bun.write(
+          join(agents, "writer.md"),
+          "---\nname: writer\ndescription: Update the report\ntools: read, write\n---\nUpdate the report.",
+        );
+        const input = { agent: requestedAgent, task: "Read the report" };
+        const report = await runIsolatedScenario({
+          sessions: [2, 3, -1].map((maxDepth) => ({
+            project,
+            calls: 1,
+            inputs: [input],
+            parentSpawns: "delegator,reader,writer",
+            depth: 1,
+            maxDepth,
+          })),
+          response: "success",
+          agentChoice: replacement,
+          hostKey: HOST_KEY,
+        });
+        expect(
+          report.sessions.map(({ results }) => results),
+          diagnostics(report),
+        ).toEqual([[{ input: { ...input, agent: replacement } }], [null], [null]]);
+        expect(
+          report.requests.map(({ body }) => Object.keys(JSON.parse(body).questions.agent.criteria).sort()),
+          diagnostics(report),
+        ).toEqual([["delegator", "reader"]]);
       });
     });
 
@@ -1332,7 +1378,7 @@ async function registerTests(): Promise<void> {
       });
     });
 
-    test("read-only routing excludes other agents with a spawn grant", async () => {
+    test("read-only routing excludes other agents with a spawn grant while the child can delegate", async () => {
       await withProjects([{}, {}], async ([project, overridden]) => {
         if (!project || !overridden) throw new Error("missing projects");
         const policies = { wild: '"*"', delegator: "sonic", tasker: "task", observer: "scout", relay: "delegator", missing: "unknown" };
@@ -1357,10 +1403,15 @@ async function registerTests(): Promise<void> {
         const sources = ["inspector", ...grants, "sonic"];
         const parentSpawns = roster.join(",");
         const probeSources = ["inspector", "delegator"];
-        const probe = { parentSpawns, calls: probeSources.length, inputs: probeSources.map((agent) => reviewTask(agent, agent)) };
+        const probe = {
+          parentSpawns,
+          maxDepth: 2,
+          calls: probeSources.length,
+          inputs: probeSources.map((agent) => reviewTask(agent, agent)),
+        };
         const report = await runIsolatedScenario({
           sessions: [
-            { project, parentSpawns, calls: sources.length, inputs: sources.map((agent) => reviewTask(agent, agent)) },
+            { project, parentSpawns, maxDepth: 2, calls: sources.length, inputs: sources.map((agent) => reviewTask(agent, agent)) },
             { ...probe, project, disabledAgents: ["sonic"] },
             { ...probe, project, maxDepth: 1 },
             { ...probe, project: overridden },
@@ -1377,10 +1428,10 @@ async function registerTests(): Promise<void> {
           { source: "inspector", candidates: leaves },
           ...grants.map((source) => ({ source, candidates: [...leaves, source].sort() })),
           { source: "sonic", candidates: roster.toSorted() },
-          ...[leaves, leaves, [...leaves, "sonic"]].flatMap((candidates) =>
+          ...[leaves, [...leaves, ...grants], [...leaves, "sonic"]].flatMap((candidates) =>
             probeSources.map((source) => ({
               source,
-              candidates: (source === "delegator" ? [...candidates, source] : [...candidates]).sort(),
+              candidates: (source === "delegator" && !candidates.includes(source) ? [...candidates, source] : candidates).toSorted(),
             })),
           ),
         ]);

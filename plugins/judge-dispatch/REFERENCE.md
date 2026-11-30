@@ -10,9 +10,11 @@ Before asking the judge, the plugin checks that each replacement covers every to
 
 For both the requested agent and its replacements, the plugin expands `exec` to `bash` plus `eval` when either eval backend is enabled.
 
-A request that lists `task` also needs a usable `spawns` grant. A wildcard qualifies, as does a named grant that includes a discovered, enabled agent other than the one blocked by `PI_BLOCKED_AGENT`. OMP discovery supplies the implicit wildcard when an agent lists `task` and omits `spawns`.
+When the child reaches `task.maxRecursionDepth`, OMP removes `task` and the `spawns` grant. The plugin leaves both out of the comparison for every candidate. A limit of `-1` allows unlimited depth.
 
-OMP's classification of the requested agent's own tools determines whether the request is read-only. A read-only request can only switch to an agent with read-only tools and no `spawns` grant. Any grant rules out a replacement, even if it cannot be used in the current session. The requested agent remains an option, so one eligible replacement is enough for the judge to make a choice.
+When the child's depth allows delegation, a request that lists `task` also needs a usable `spawns` grant. A wildcard qualifies, as does a named grant that includes a discovered, enabled agent other than the one blocked by `PI_BLOCKED_AGENT`. OMP discovery supplies the implicit wildcard when an agent lists `task` and omits `spawns`.
+
+OMP's classification of the requested agent's tools after the depth check determines whether the request is read-only. A read-only request can only switch to an agent with read-only tools and no `spawns` grant. When the child's depth allows delegation, even a grant without a reachable target rules out a replacement. The requested agent remains an option, so one eligible replacement is enough for the judge to make a choice.
 
 The plugin uses the `agent` value OMP delivers to `tool_call` after validation, including when OMP fills in the default. A rewrite can carry that value forward. If the validated item still has no `agent`, the plugin looks for the default in the live tool description and leaves the call as received if it cannot identify one. The resolved default follows the same authority rule and supplies the starting configuration for tiers and thinking steps.
 
