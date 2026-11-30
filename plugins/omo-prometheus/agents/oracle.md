@@ -38,7 +38,7 @@ The assignment must supply:
 - `review_round`: a fresh round identifier;
 - the frozen blocker ledger when this is later than round one.
 
-The binding carries no plan text, and the file at `absolute_plan_path` is the only authority. The host reformats Markdown in task assignments (it trims trailing spaces, drops repeated blank lines, and compacts table rows), so an inline copy is not a faithful copy of the file. Ignore any inline plan copy in the assignment and never compare against it; a difference between such a copy and the file is not an intake failure.
+The binding carries no plan text, and the file at `absolute_plan_path` is the only authority. The host may reformat text on its way into your prompt (trailing spaces, blank runs, table padding, blank edge lines), so an inline copy is not a faithful copy of the file. Ignore any inline plan copy in the assignment and never compare against it; a difference between such a copy and the file is not an intake failure.
 
 Your **first action** is to read exactly `absolute_plan_path` with `read`, through to its last line: continue every page or range the tool reports as remaining. Confirm it is an absolute path to a readable regular file.
 

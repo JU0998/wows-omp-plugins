@@ -377,12 +377,16 @@ export function prometheusArtifactUrl(planFilePath: string): string {
 }
 
 /**
- * Whether the host's approved-plan handoff inlines `content`. The host renders the plan
- * through its prompt formatter, which trims line ends, collapses blank runs, and drops the
- * blank line before `</plan>`, so the exact plan bytes are compared in that rendered form.
+ * The native template's last `</plan>` closes the body, which can contain literal closing tags.
+ * `prompt.format` strips whitespace-only edge lines as part of its Markdown projection.
  */
 export function inlinesApprovedPlan(handoff: string, planFilePath: string, content: string): boolean {
-  return handoff.includes(prompt.format(`<plan path="${canonicalPlanPath(planFilePath)}">\n${content}\n</plan>`));
+  const openingTag = `\n<plan path="${canonicalPlanPath(planFilePath)}">`;
+  const opener = handoff.indexOf(openingTag);
+  if (opener < 0) return false;
+  const start = opener + openingTag.length;
+  const end = handoff.lastIndexOf("\n</plan>");
+  return handoff[start] === "\n" && end >= start && prompt.format(handoff.slice(start + 1, end)) === prompt.format(content);
 }
 
 /** Plugin-owned tools that are trusted only when registered by this runtime file. */

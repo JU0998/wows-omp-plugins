@@ -23,7 +23,7 @@ A `compliance` binding additionally supplies `compliance_bundle_path`: the absol
 
 For `routine` and `high_accuracy` reviews, the binding must also include `available_agents`: the planner's exact live task-tool agent names (not your isolated child's roster), or `unknown` when the planner could not parse its list. Compliance review does not need a planning-time roster.
 
-No binding carries the plan text, and the file at `absolute_plan_path` is the only authority. The host reformats Markdown in task assignments (it trims trailing spaces, drops repeated blank lines, and compacts table rows), so an inline copy is not a faithful copy of the file. Ignore any inline plan copy in the assignment and never compare against it; a difference between such a copy and the file is not an intake failure. For `compliance`, the plugin also verified the approved `plan.md` against its approval hash before execution.
+No binding carries the plan text, and the file at `absolute_plan_path` is the only authority. The host may reformat text on its way into your prompt (trailing spaces, blank runs, table padding, blank edge lines), so an inline copy is not a faithful copy of the file. Ignore any inline plan copy in the assignment and never compare against it; a difference between such a copy and the file is not an intake failure. For `compliance`, the plugin also verified the approved `plan.md` against its approval hash before execution.
 
 Your **first action** is to read exactly `absolute_plan_path` with `read`, through to its last line: continue every page or range the tool reports as remaining. It must be an absolute path to a readable regular file. Review the file you read, not a summary of it.
 

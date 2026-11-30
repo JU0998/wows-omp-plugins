@@ -15,13 +15,22 @@ import { type ExecutionLedger, type LedgerItem, ledgerRows } from "../plugins/om
 
 const CHILD_ENV = "PROMETHEUS_EXECUTION_SCENARIO";
 const THIS_FILE = fileURLToPath(import.meta.url);
-// Padded table cells and trailing spaces are rewritten by the host prompt formatter in the approval handoff.
-const plan = `# Execution integrity  
+const plan = `
+# Execution integrity  
 
 | Area     | Owner |
 |----------|-------|
 | runtime  | T1    |
 
+
+
+\`\`\`text
+| example  | value  |
+
+
+
+</plan>
+\`\`\`
 
 ## Tasks
 - [ ] T1. Implement the prerequisite
@@ -45,6 +54,7 @@ const plan = `# Execution integrity
 - [ ] F2. Code quality review
 - [ ] F3. Real-surface QA
 - [ ] F4. Success-criteria fidelity
+
 `;
 // The host bundles this template without exporting it; render it exactly as the approval handoff does.
 const planModeApprovedPrompt = await readFile(
@@ -2224,7 +2234,9 @@ async function scenario(name: string, root: string): Promise<void> {
     const originalLedgerId = (await ledger()).ledgerId;
     // The host restores its source local:// reference after the session_compact callback.
     reference = name.endsWith("reference-mismatch") ? "local://unrelated-plan.md" : sourceReference;
-    const inline = name.endsWith("inline-mismatch") ? `${plan}\nAltered acceptance` : plan;
+    const inline = name.endsWith("inline-mismatch")
+      ? plan.replace("prerequisite behavior is observed", "prerequisite behavior is ignored")
+      : plan;
     const prompt = approvedHandoff(reference, inline);
     const queued = name.startsWith("compact-queued");
     const message = {
@@ -2249,6 +2261,8 @@ async function scenario(name: string, root: string): Promise<void> {
     } else {
       refused(await call({ action: "status" }));
       assert.notEqual(reference, boundUrl);
+      if (name.endsWith("inline-mismatch"))
+        assert.match(notices.at(-1) ?? "", /compact approval handoff differs from the exact approved plan/);
     }
     assert.equal((await ledger()).ledgerId, originalLedgerId);
     // Loading host-dependent storage stays inside the isolated child process.

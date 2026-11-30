@@ -442,26 +442,35 @@ with `TMPDIR=$(realpath "$TMPDIR") bun run test`.
 
 ## Host prompt text is not a byte channel
 
-The host renders a batch `context` and the native plan-approval handoff through
-`prompt.render` → `prompt.format` (`@oh-my-pi/pi-utils` `src/prompt.ts`). Before
-a model sees that text, it trims trailing whitespace, deletes runs of two or
-more blank lines, compacts Markdown table rows (`| A | B |` → `|A|B|`), and
-trims the whole text. Lines starting with ```` ``` ```` or `~~~` toggle a
-protected region without matching fence length or character, so wrapping a
-document that has its own code blocks in a longer fence still exposes the inner
-blocks. Indentation survives. A `task` assignment and each of its `steps` are
-inserted after that formatting (`renderSubagentUserPrompt` in the host's
-`task/structured-subagent.ts`): their interior text arrives as written, but the
-whole text is trimmed and CRLF becomes LF. Tool-call arguments that plugin
-hooks receive (`tool_call` input) are raw.
+The host renders batch `context` and the native plan-approval handoff through
+`prompt.render` (`@oh-my-pi/pi-utils` `src/prompt.ts`). On omp 19.3.0, it runs
+`prompt.format` on the whole rendered prompt, including interpolated values.
+The formatter trims trailing whitespace and drops blank edge lines. Outside
+code fences it deletes runs of two or more blank lines and compacts Markdown
+table rows (`| A | B |` → `|A|B|`). Lines beginning with a fence marker
+(```` ``` ```` or `~~~`) after indentation toggle protection without matching
+fence length or character, so wrapping a document with its own code blocks in
+a longer fence can expose the inner blocks. Indentation on content lines
+survives. On omp 19.4.0, `prompt.render` applies Jinja layout and preserves
+interpolated text. Standalone interpolated values lose whitespace-only edge
+lines.
+
+On both versions, the host trims batch `context` before interpolation into the
+child's system prompt (`task/executor.ts`). It trims the edges of `task`
+assignments and `steps` and converts CRLF to LF. It inserts the text after
+template layout when a template wraps it (`task/structured-subagent.ts` and
+`task/steps.ts`). Tool-call arguments that plugin hooks receive (`tool_call`
+input) are raw.
 
 So no prompt or code may require content to arrive byte-identical through
 those channels, and no prompt may ask a model to compare inline text with a
 file exactly; a model cannot do that reliably anyway. Pass the absolute path
 and let the file be the authority, as F1 and the Momus/Oracle plan reviews do.
-Code that matches host-rendered text compares against `prompt.format` output
-(`inlinesApprovedPlan` in omo-prometheus), and its tests render the real host
-template with a plan containing tables, trailing spaces and blank runs.
+`inlinesApprovedPlan` in omo-prometheus extracts the inlined body for the
+approved path and compares it with the file content after applying
+`prompt.format` to both. This projection strips whitespace-only edge lines.
+Its tests render the installed host's template with tables, trailing spaces,
+blank runs, fenced code, and a literal `</plan>` in the body.
 
 ## Persisted plugin state must survive upgrades
 
