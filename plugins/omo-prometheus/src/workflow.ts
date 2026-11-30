@@ -377,16 +377,21 @@ export function prometheusArtifactUrl(planFilePath: string): string {
 }
 
 /**
- * The native template's last `</plan>` closes the body, which can contain literal closing tags.
- * `prompt.format` strips whitespace-only edge lines as part of its Markdown projection.
+ * Match the native template's standalone plan interpolation with the installed renderer.
+ * The last `</plan>` closes the body, which can contain literal closing tags.
  */
 export function inlinesApprovedPlan(handoff: string, planFilePath: string, content: string): boolean {
-  const openingTag = `\n<plan path="${canonicalPlanPath(planFilePath)}">`;
-  const opener = handoff.indexOf(openingTag);
-  if (opener < 0) return false;
-  const start = opener + openingTag.length;
-  const end = handoff.lastIndexOf("\n</plan>");
-  return handoff[start] === "\n" && end >= start && prompt.format(handoff.slice(start + 1, end)) === prompt.format(content);
+  const canonicalPath = canonicalPlanPath(planFilePath);
+  const start = handoff.indexOf(`\n<plan path="${canonicalPath}">\n`);
+  if (start < 0) return false;
+  const closingTag = "\n</plan>";
+  const end = handoff.lastIndexOf(closingTag);
+  if (end <= start) return false;
+  const rendered = prompt.render('<plan path="{{planFilePath}}">\n{{planContent}}\n</plan>', {
+    planFilePath: canonicalPath,
+    planContent: content,
+  });
+  return handoff.slice(start + 1, end + closingTag.length) === rendered;
 }
 
 /** Plugin-owned tools that are trusted only when registered by this runtime file. */

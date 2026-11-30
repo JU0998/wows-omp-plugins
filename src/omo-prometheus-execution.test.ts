@@ -32,6 +32,10 @@ const plan = `
 </plan>
 \`\`\`
 
+The expected output is:
+
+    |---|
+
 ## Tasks
 - [ ] T1. Implement the prerequisite
   - Agent: task
@@ -2234,10 +2238,14 @@ async function scenario(name: string, root: string): Promise<void> {
     const originalLedgerId = (await ledger()).ledgerId;
     // The host restores its source local:// reference after the session_compact callback.
     reference = name.endsWith("reference-mismatch") ? "local://unrelated-plan.md" : sourceReference;
-    const inline = name.endsWith("inline-mismatch")
-      ? plan.replace("prerequisite behavior is observed", "prerequisite behavior is ignored")
-      : plan;
-    const prompt = approvedHandoff(reference, inline);
+    const indentedCodeMismatch = name === "compact-indented-code-inline-mismatch";
+    const inlineMismatch = name.endsWith("inline-mismatch");
+    const inline =
+      inlineMismatch && !indentedCodeMismatch
+        ? plan.replace("prerequisite behavior is observed", "prerequisite behavior is ignored")
+        : plan;
+    const rendered = approvedHandoff(reference, inline);
+    const prompt = indentedCodeMismatch ? rendered.replace("\n    |---|\n", "\n    |------|\n") : rendered;
     const queued = name.startsWith("compact-queued");
     const message = {
       role: name.endsWith("user-role") ? "user" : "developer",
@@ -2261,8 +2269,7 @@ async function scenario(name: string, root: string): Promise<void> {
     } else {
       refused(await call({ action: "status" }));
       assert.notEqual(reference, boundUrl);
-      if (name.endsWith("inline-mismatch"))
-        assert.match(notices.at(-1) ?? "", /compact approval handoff differs from the exact approved plan/);
+      if (inlineMismatch) assert.match(notices.at(-1) ?? "", /compact approval handoff differs from the exact approved plan/);
     }
     assert.equal((await ledger()).ledgerId, originalLedgerId);
     // Loading host-dependent storage stays inside the isolated child process.
@@ -4557,6 +4564,7 @@ if (process.env[CHILD_ENV]) {
       "batch-error-sibling",
       "compact-handoff",
       "compact-inline-mismatch",
+      "compact-indented-code-inline-mismatch",
       "compact-reference-mismatch",
       "compact-queued-handoff",
       "compact-queued-inline-mismatch",

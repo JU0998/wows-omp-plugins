@@ -466,11 +466,12 @@ So no prompt or code may require content to arrive byte-identical through
 those channels, and no prompt may ask a model to compare inline text with a
 file exactly; a model cannot do that reliably anyway. Pass the absolute path
 and let the file be the authority, as F1 and the Momus/Oracle plan reviews do.
-`inlinesApprovedPlan` in omo-prometheus extracts the inlined body for the
-approved path and compares it with the file content after applying
-`prompt.format` to both. This projection strips whitespace-only edge lines.
+`inlinesApprovedPlan` in omo-prometheus compares the inlined `<plan>` block
+for the approved path through its outer closing tag with the exact block the
+installed host renders from the durable file using standalone interpolation.
 Its tests render the installed host's template with tables, trailing spaces,
-blank runs, fenced code, and a literal `</plan>` in the body.
+blank runs, fenced code, and a literal `</plan>` in the body, and reject a
+change to the literal output in an indented code block.
 
 ## Persisted plugin state must survive upgrades
 
