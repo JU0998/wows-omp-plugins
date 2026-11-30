@@ -109,6 +109,7 @@ function harness(seed: unknown, uiChoice?: string | null, select?: () => Promise
     sessionManager,
     settings: {},
     asyncJobManager,
+    getAgentId: () => id,
     getGoalModeState: () => (goalHeld ? goalMode : undefined),
     getPlanModeState: () => undefined,
     getVibeModeState: () => undefined,
@@ -159,7 +160,7 @@ function harness(seed: unknown, uiChoice?: string | null, select?: () => Promise
     logger: { warn: () => {} },
   } as unknown as ExtensionAPI;
   const ctx = {
-    agent: { id },
+    agent: { kind: "main", id, name: "main", depth: 0 },
     cwd: process.cwd(),
     sessionManager,
     hasUI: uiChoice !== null,
@@ -173,7 +174,8 @@ function harness(seed: unknown, uiChoice?: string | null, select?: () => Promise
   auditGoal(pi);
   if (!tool) throw new Error("audit_round was not registered");
   const registeredTool: Tool = tool;
-  const hook = (name: string, event: unknown) => hooks.get(name)?.(event, ctx);
+  const hook = (name: string, event: unknown, agent?: ExtensionContext["agent"]) =>
+    hooks.get(name)?.(event, agent ? { ...ctx, agent } : ctx);
   const call = async (params: Record<string, unknown>) => {
     const validated = registeredTool.parameters.parse(params);
     return await registeredTool.execute(`call-${++serial}`, validated, undefined, undefined, ctx);
@@ -368,7 +370,7 @@ describe("registered audit_round and goal hooks", () => {
     });
   });
 
-  test("a revived audit child holds its lane after restart until its job settles", async () => {
+  test.each(["main", "advisor"] as const)("a revived audit child holds its lane after restart for dispatch by the %s", async (caller) => {
     const jobs = new AsyncJobManager({});
     const runtime = harness(initial({ laneLimit: 1 }), null, undefined, jobs);
     const revived = Promise.withResolvers<string>();
@@ -377,7 +379,10 @@ describe("registered audit_round and goal hooks", () => {
     const otherOwnerId = `${ownerId}-other`;
     jobs.registerDeliverySink(ownerId, () => {});
     jobs.registerDeliverySink(otherOwnerId, () => {});
-    const dispatch = (toolCallId: string) => runtime.hook("tool_call", { toolName: "task", toolCallId, input: { agent: "audit-fixer" } });
+    const advisor: ExtensionContext["agent"] = { kind: "sub", id: "advisor", name: "advisor", depth: 0, parentId: ownerId };
+    const dispatch = (toolCallId: string, agent?: ExtensionContext["agent"]) =>
+      runtime.hook("tool_call", { toolName: "task", toolCallId, input: { agent: "audit-fixer" } }, agent);
+    const dispatchAgent = caller === "advisor" ? advisor : undefined;
 
     try {
       await runtime.hook("session_start", {});
@@ -387,11 +392,11 @@ describe("registered audit_round and goal hooks", () => {
       const { jobId } = registerTaskJob(jobs, ownerId, "Checkout", "audit-auditor", revived.promise);
       registerTaskJob(jobs, ownerId, "audit-fixer", "scout", unrelated.promise);
       registerTaskJob(jobs, otherOwnerId, "OtherAudit", "audit-fixer", unrelated.promise);
-      expect(await dispatch("during-revival")).toMatchObject({ block: true });
+      expect(await dispatch("during-revival", dispatchAgent)).toMatchObject({ block: true });
 
       revived.resolve("Audit complete");
       await jobs.getJob(jobId)?.promise;
-      expect(await dispatch("after-revival")).toBeUndefined();
+      expect(await dispatch("after-revival", dispatchAgent)).toBeUndefined();
     } finally {
       revived.resolve("Audit complete");
       unrelated.resolve("Inspection complete");

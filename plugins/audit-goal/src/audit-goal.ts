@@ -689,11 +689,11 @@ export default function auditGoal(pi: ExtensionAPI): void {
     },
   });
 
-  const runningAuditLanes = (ctx: ExtensionContext, session: AgentSession): number => {
-    const jobs = session.asyncJobManager?.getRunningJobs({ ownerId: ctx.agent.id });
+  const runningAuditLanes = (session: AgentSession): number => {
+    const jobs = session.asyncJobManager?.getRunningJobs({ ownerId: session.getAgentId() });
     const counted = jobs?.length ? new Set<string>() : undefined;
     let running = 0;
-    for (const reservation of inflight.get(ctx.sessionManager.getSessionId())?.values() ?? []) {
+    for (const reservation of inflight.get(session.sessionManager.getSessionId())?.values() ?? []) {
       running += reservation.count;
       if (counted && reservation.childIds) {
         for (const childId of reservation.childIds) counted.add(childId);
@@ -725,7 +725,7 @@ export default function auditGoal(pi: ExtensionAPI): void {
       return `The audit round limit is exhausted. Call ${ROUND_TOOL}({op:"extend"}) before dispatching more audit work.`;
     const limit = live.state.laneLimit;
     if (limit === null) return undefined;
-    const running = runningAuditLanes(ctx, live.session);
+    const running = runningAuditLanes(live.session);
     if (running + requested > limit) {
       return `Lane limit: at most ${limit} audit/fix subagents may run at once (${running} running, ${requested} requested). Split the batch.`;
     }
