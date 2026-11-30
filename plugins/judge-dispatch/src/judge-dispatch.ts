@@ -146,6 +146,11 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
   const currentSession = AgentRegistry.global()
     .list()
     .find((ref) => ref.session && isLocalAgentSession(ref.session) && ref.session.sessionManager === ctx.sessionManager)?.session;
+  const runner = currentSession && isLocalAgentSession(currentSession) ? currentSession.extensionRunner : undefined;
+  const advisorCall = ctx.agent.id === "advisor" && ctx.agent.name === "advisor" && ctx.agent.parentId !== undefined;
+  const parentDepth = runner?.createContext().agent.depth ?? (advisorCall ? undefined : ctx.agent.depth);
+  if (parentDepth === undefined) return [];
+  await settings.reloadFromDisk();
   const discovery = await discoverAgents(ctx.cwd, undefined, currentSession?.effectiveExtensionRoots);
   const byName = new Map(discovery.agents.map((agent) => [agent.name, agent]));
   const taggedModels = new Set<string>();
@@ -157,7 +162,7 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
   const blockedAgent = process.env.PI_BLOCKED_AGENT?.trim();
   const disabledAgents = readHostSetting(settings, "task.disabledAgents") as readonly string[];
   const modelOverrides = readHostSetting(settings, "task.agentModelOverrides") as Record<string, string | string[] | undefined>;
-  const canDelegate = canSpawnAtDepth(readHostSetting(settings, "task.maxRecursionDepth") as number, ctx.agent.depth + 1);
+  const canDelegate = canSpawnAtDepth(readHostSetting(settings, "task.maxRecursionDepth") as number, parentDepth + 1);
   const activeModelPattern = ctx.model ? formatModelStringWithRouting(ctx.model) : undefined;
   const { python, js } = resolveEvalBackends({ settings } as ToolSession);
 
@@ -177,7 +182,7 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
       } else if (tools?.includes("task")) {
         tools = tools.filter((tool) => tool !== "task");
       }
-      const readOnly = isReadOnlyAgent(tools === agent.tools ? agent : { ...agent, tools });
+      const readOnly = tools === agent.tools ? isReadOnlyAgent(agent) : tools?.length === 0 || isReadOnlyAgent({ ...agent, tools });
       // OMP task/executor.ts expands the frontmatter `exec` alias using the configured eval backends.
       if (tools?.includes("exec")) {
         tools = tools.filter((tool) => tool !== "exec");

@@ -40,7 +40,9 @@ interface SessionSpec {
   parentSpawns?: string;
   disabledAgents?: string[];
   depth?: number;
+  advisor?: boolean;
   maxDepth?: number;
+  diskMaxDepth?: number;
   batch?: boolean;
   inputs?: Record<string, unknown>[];
   branch?: unknown[];
@@ -238,7 +240,9 @@ async function executeChildScenario(scenario: ChildScenario): Promise<ChildRepor
 
       const context = {
         cwd: session.project,
-        agent: { depth: session.depth ?? 0 },
+        agent: session.advisor
+          ? { kind: "sub", id: "advisor", name: "advisor", depth: 0, parentId: `fixture-parent-${sessionIndex}` }
+          : { depth: session.depth ?? 0 },
         ui: {
           notify(message: unknown, level?: unknown) {
             report.notifications.push({ message, level });
@@ -291,6 +295,7 @@ async function executeChildScenario(scenario: ChildScenario): Promise<ChildRepor
             asyncJobManager: jobs,
             costGate,
             getSessionAgents,
+            extensionRunner: { createContext: () => ({ agent: { depth: session.depth ?? 0 } }) },
           } as unknown as AgentSession,
         });
       }
@@ -300,6 +305,9 @@ async function executeChildScenario(scenario: ChildScenario): Promise<ChildRepor
         if (registered.length !== 1) throw new Error(`expected one ${event} handler, received ${registered.length}`);
         return (payload, ctx) => withActiveSettings(settings, () => (registered[0] as TestHandler)(payload, ctx));
       };
+      if (session.diskMaxDepth !== undefined) {
+        await Bun.write(join(agentDir, "config.yml"), `task:\n  maxRecursionDepth: ${session.diskMaxDepth}\n`);
+      }
 
       registerJudgeDispatch(api);
 
@@ -682,6 +690,69 @@ async function registerTests(): Promise<void> {
           report.sessions.map(({ results }) => results),
           diagnostics(report),
         ).toEqual([[{ input: { ...input, agent: replacement } }], [null], [null]]);
+        expect(
+          report.requests.map(({ body }) => Object.keys(JSON.parse(body).questions.agent.criteria).sort()),
+          diagnostics(report),
+        ).toEqual([["delegator", "reader"]]);
+      });
+    });
+
+    test("a task-only request cannot gain write access when the child reaches the cap", async () => {
+      await withProjects([{}], async ([project]) => {
+        if (!project) throw new Error("missing project");
+        const agents = join(project, ".omp", "agents");
+        await mkdir(agents, { recursive: true });
+        for (const [name, tools] of [
+          ["task-only", "task"],
+          ["reader", "read"],
+          ["writer", "write"],
+        ]) {
+          await Bun.write(
+            join(agents, `${name}.md`),
+            `---\nname: ${name}\ndescription: Process the report\ntools: ${tools}\n---\nProcess it.`,
+          );
+        }
+        const input = { agent: "task-only", task: "Process the report" };
+        const report = await runIsolatedScenario({
+          sessions: [1, 2].map((maxDepth) => ({ project, calls: 1, inputs: [input], parentSpawns: "task-only,reader,writer", maxDepth })),
+          response: "success",
+          agentChoice: "writer",
+          hostKey: HOST_KEY,
+        });
+        expect(
+          report.requests.map(({ body }) => Object.keys(JSON.parse(body).questions.agent.criteria).sort()),
+          diagnostics(report),
+        ).toEqual([["reader", "task-only"]]);
+      });
+    });
+
+    test.each([
+      ["an advisor uses its worker's depth", { advisor: true, maxDepth: 2 }],
+      ["a live session picks up a cap edited on disk", { diskMaxDepth: 2 }],
+    ])("a read-only child cannot gain write access when %s", async (_scenario, settings) => {
+      await withProjects([{}], async ([project]) => {
+        if (!project) throw new Error("missing project");
+        const agents = join(project, ".omp", "agents");
+        await mkdir(agents, { recursive: true });
+        for (const [name, tools] of [
+          ["delegator", "read, task"],
+          ["reader", "read"],
+          ["writer", "read, write, task"],
+        ]) {
+          await Bun.write(
+            join(agents, `${name}.md`),
+            `---\nname: ${name}\ndescription: Process the report\ntools: ${tools}\n---\nProcess it.`,
+          );
+        }
+        await mkdir(join(project, ".agent"), { recursive: true });
+        await Bun.write(join(project, ".agent", "config.yml"), "task:\n  maxRecursionDepth: 3\n");
+        const input = { agent: "delegator", task: "Process the report" };
+        const report = await runIsolatedScenario({
+          sessions: [{ project, calls: 1, inputs: [input], parentSpawns: "delegator,reader,writer", depth: 1, ...settings }],
+          response: "success",
+          agentChoice: "writer",
+          hostKey: HOST_KEY,
+        });
         expect(
           report.requests.map(({ body }) => Object.keys(JSON.parse(body).questions.agent.criteria).sort()),
           diagnostics(report),
