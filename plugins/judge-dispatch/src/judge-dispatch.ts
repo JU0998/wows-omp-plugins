@@ -141,7 +141,12 @@ function resolvePrimary(patterns: readonly string[], settings: Settings, ctx: Ex
  * from the host's own rendered `task` agent list (`legalNames`). Discovery adds
  * the listed agents' permissions and model configuration.
  */
-async function discoverCandidates(ctx: ExtensionContext, settings: Settings, legalNames: readonly string[]): Promise<RoutingCandidate[]> {
+async function discoverCandidates(
+  ctx: ExtensionContext,
+  settings: Settings,
+  legalNames: readonly string[],
+  batchPinsModel: boolean,
+): Promise<RoutingCandidate[]> {
   if (legalNames.length === 0) return [];
   const currentSession = AgentRegistry.global()
     .list()
@@ -150,7 +155,7 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
   const advisorCall = ctx.agent.id === "advisor" && ctx.agent.name === "advisor" && ctx.agent.parentId !== undefined;
   const parentDepth = runner?.createContext().agent.depth ?? (advisorCall ? undefined : ctx.agent.depth);
   if (parentDepth === undefined) return [];
-  await settings.reloadFromDisk();
+  await settings.reloadFromDisk({ includeParents: batchPinsModel });
   const discovery = await discoverAgents(ctx.cwd, undefined, currentSession?.effectiveExtensionRoots);
   const byName = new Map(discovery.agents.map((agent) => [agent.name, agent]));
   const taggedModels = new Set<string>();
@@ -729,7 +734,12 @@ export default function judgeDispatch(pi: ExtensionAPI): void {
       }
       const judged = routes.map((route) => ({ ...route, requestedAgent: route.requestedAgent ?? defaultAgent }));
       return await withRoutingDeadline(deadlineMs, async (signal) => {
-        const candidates = await discoverCandidates(ctx, settings, legalNames);
+        const candidates = await discoverCandidates(
+          ctx,
+          settings,
+          legalNames,
+          judged.some((route) => route.nativeModel),
+        );
         signal.throwIfAborted();
         const session: RoutingSession = {
           pi,

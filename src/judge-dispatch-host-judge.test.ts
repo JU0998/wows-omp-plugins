@@ -43,6 +43,8 @@ interface SessionSpec {
   advisor?: boolean;
   maxDepth?: number;
   diskMaxDepth?: number;
+  settingsOverlay?: boolean;
+  allowModelPins?: boolean;
   batch?: boolean;
   inputs?: Record<string, unknown>[];
   branch?: unknown[];
@@ -187,7 +189,9 @@ async function executeChildScenario(scenario: ChildScenario): Promise<ChildRepor
 
     const sessionReports: SessionReport[] = [];
     for (const [sessionIndex, session] of scenario.sessions.entries()) {
-      const settings = await Settings.loadIsolated({ cwd: session.project, agentDir });
+      const baseSettings = await Settings.loadIsolated({ cwd: session.project, agentDir });
+      if (session.allowModelPins) cfgTaskPerCallModel.override(baseSettings, "on");
+      const settings = session.settingsOverlay ? baseSettings.overlay({}, { derived: true }) : baseSettings;
       if (session.batch !== undefined) cfgTaskBatch.override(settings, session.batch);
       if (session.disabledAgents) cfgTaskDisabledAgents.override(settings, session.disabledAgents);
       if (session.maxDepth !== undefined) cfgTaskMaxRecursionDepth.override(settings, session.maxDepth);
@@ -729,6 +733,10 @@ async function registerTests(): Promise<void> {
     test.each([
       ["an advisor uses its worker's depth", { advisor: true, maxDepth: 2 }],
       ["a live session picks up a cap edited on disk", { diskMaxDepth: 2 }],
+      [
+        "a model-pinned batch picks up a cap edited behind a worker overlay",
+        { diskMaxDepth: 2, settingsOverlay: true, allowModelPins: true, batch: true },
+      ],
     ])("a read-only child cannot gain write access when %s", async (_scenario, settings) => {
       await withProjects([{}], async ([project]) => {
         if (!project) throw new Error("missing project");
@@ -747,8 +755,27 @@ async function registerTests(): Promise<void> {
         await mkdir(join(project, ".agent"), { recursive: true });
         await Bun.write(join(project, ".agent", "config.yml"), "task:\n  maxRecursionDepth: 3\n");
         const input = { agent: "delegator", task: "Process the report" };
+        const batch = "batch" in settings && settings.batch;
+        const call = batch
+          ? {
+              context: "Process independent reports",
+              tasks: [
+                { ...input, solutionSpace: "Review the report using the requested checks" },
+                { agent: "reader", task: "Read a separate report", solutionSpace: "Read the report as written", model: "openai/gpt-5" },
+              ],
+            }
+          : input;
         const report = await runIsolatedScenario({
-          sessions: [{ project, calls: 1, inputs: [input], parentSpawns: "delegator,reader,writer", depth: 1, ...settings }],
+          sessions: [
+            {
+              project,
+              calls: 0,
+              steps: [{ call, id: "depth-cap", validate: batch }],
+              parentSpawns: "delegator,reader,writer",
+              depth: 1,
+              ...settings,
+            },
+          ],
           response: "success",
           agentChoice: "writer",
           hostKey: HOST_KEY,
