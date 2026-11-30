@@ -48,10 +48,12 @@ REFERENCE*.md                  plugin-state snapshot envelope shared by plugins
   no test reads those files. Lint still runs on them, because Biome checks the
   banner HTML and CSS. If a test starts reading one, narrow the filter in the
   `scope` job.
-- The `Types and tests` job in `ci.yml` uses `instabox-medium` (4 vCPU,
-  8 GiB) when the workflow actor, triggering actor, and PR author (if any)
-  are the repository owner. Connect this repository to the InstaBox GitHub
-  App on the InstaBox CI dashboard before using that runner label. Contributor
+- The `Types and tests` job in `ci.yml` runs on boat (`runs-on: boat`, 4 vCPU,
+  8 GB) when the workflow actor, triggering actor, and PR author (if any) are
+  the repository owner. The boat CI GitHub App is installed on the owner's
+  account (`boat ci connect`), and because the repository is public, boat runs
+  its jobs only for the users listed by `boat ci public TheOrdinaryWow on
+  --users TheOrdinaryWow`; `boat ci` shows refused jobs and why. Contributor
   runs, `Decide test scope`, `Lint and catalog`, and CI called by `release.yml`
   stay on GitHub-hosted runners.
 - `.github/workflows/release.yml` runs release-please on `main`. Versions come

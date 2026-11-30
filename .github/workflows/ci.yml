@@ -71,7 +71,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.tests == 'true'
     # Keep the external runner for owner-initiated runs. Contributor PRs and release CI use GitHub-hosted runners.
-    runs-on: ${{ (!inputs.ref && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.event.pull_request.user.login || github.repository_owner) == github.repository_owner) && 'instabox-medium' || 'ubuntu-latest' }}
+    runs-on: ${{ (!inputs.ref && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.event.pull_request.user.login || github.repository_owner) == github.repository_owner) && 'boat' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
