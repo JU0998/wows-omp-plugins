@@ -217,7 +217,10 @@ export function registerCommentChecker(pi: ExtensionAPI, settings: ToolkitSettin
     if (!jobId) return;
     const session = AgentRegistry.global()
       .list()
-      .find((candidate) => candidate.session?.sessionManager === ctx.sessionManager)?.session;
+      .find(
+        (candidate) =>
+          candidate.session && isLocalAgentSession(candidate.session) && candidate.session.sessionManager === ctx.sessionManager,
+      )?.session;
     const manager = session && isLocalAgentSession(session) ? session.asyncJobManager : undefined;
     const job = manager?.getJob(jobId);
     if (job?.type !== "bash") return;

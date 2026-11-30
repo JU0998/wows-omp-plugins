@@ -175,7 +175,13 @@ export default function auditGoal(pi: ExtensionAPI): void {
     try {
       const session = AgentRegistry.global()
         .list()
-        .find((candidate) => candidate.kind === "main" && candidate.session?.sessionManager === ctx.sessionManager)?.session;
+        .find(
+          (candidate) =>
+            candidate.kind === "main" &&
+            candidate.session &&
+            isLocalAgentSession(candidate.session) &&
+            candidate.session.sessionManager === ctx.sessionManager,
+        )?.session;
       return session && isLocalAgentSession(session) ? session : undefined;
     } catch (error) {
       pi.logger.warn("audit-goal could not resolve the main session", { error: errorMessage(error) });

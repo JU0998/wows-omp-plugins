@@ -20,7 +20,7 @@ export interface ModelPick {
 export function sessionFor(ctx: ExtensionContext): AgentSession | undefined {
   const session = AgentRegistry.global()
     .list()
-    .find((ref) => ref.session?.sessionManager === ctx.sessionManager)?.session;
+    .find((ref) => ref.session && isLocalAgentSession(ref.session) && ref.session.sessionManager === ctx.sessionManager)?.session;
   return session && isLocalAgentSession(session) ? session : undefined;
 }
 

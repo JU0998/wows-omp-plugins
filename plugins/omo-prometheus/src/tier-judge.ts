@@ -137,7 +137,7 @@ export function evaluateTierRow(task: Pick<PlanTask, "id" | "tier" | "tierBasis"
 export function resolveTierJudge(ctx: ExtensionContext): ChainJudge {
   const currentSession = AgentRegistry.global()
     .list()
-    .find((ref) => ref.session?.sessionManager === ctx.sessionManager)?.session;
+    .find((ref) => ref.session && isLocalAgentSession(ref.session) && ref.session.sessionManager === ctx.sessionManager)?.session;
   const settings = findScopedSettings(ctx.cwd);
   if (!settings) throw new Error("the active session has no scoped Settings instance");
   return resolveJudge({

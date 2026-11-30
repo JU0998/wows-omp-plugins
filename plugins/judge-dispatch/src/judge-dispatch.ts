@@ -144,7 +144,7 @@ async function discoverCandidates(ctx: ExtensionContext, settings: Settings, leg
   if (legalNames.length === 0) return [];
   const currentSession = AgentRegistry.global()
     .list()
-    .find((ref) => ref.session?.sessionManager === ctx.sessionManager)?.session;
+    .find((ref) => ref.session && isLocalAgentSession(ref.session) && ref.session.sessionManager === ctx.sessionManager)?.session;
   const discovery = await discoverAgents(ctx.cwd, undefined, currentSession?.effectiveExtensionRoots);
   const byName = new Map(discovery.agents.map((agent) => [agent.name, agent]));
   const taggedModels = new Set<string>();
@@ -202,7 +202,7 @@ const JUDGE_UNAVAILABLE = Symbol("judge-unavailable");
 function sessionJudge(ctx: ExtensionContext, settings: Settings): ChainJudge {
   const currentSession = AgentRegistry.global()
     .list()
-    .find((ref) => ref.session?.sessionManager === ctx.sessionManager)?.session;
+    .find((ref) => ref.session && isLocalAgentSession(ref.session) && ref.session.sessionManager === ctx.sessionManager)?.session;
   return resolveJudge({
     settings,
     registry: ctx.modelRegistry,
@@ -491,7 +491,7 @@ function observeTaskProgress(
   if (!background?.size) return;
   const parent = AgentRegistry.global()
     .list()
-    .find((ref) => ref.session?.sessionManager === ctx.sessionManager);
+    .find((ref) => ref.session && isLocalAgentSession(ref.session) && ref.session.sessionManager === ctx.sessionManager);
   if (!parent?.session || !isLocalAgentSession(parent.session)) return;
   const manager = parent.session.asyncJobManager;
   for (const job of manager?.getAllJobs({ ownerId: parent.id }) ?? []) {

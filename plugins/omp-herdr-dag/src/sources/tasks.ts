@@ -15,7 +15,7 @@ export interface RegistryRef {
   lastActivity: number;
 }
 export interface TaskRegistry {
-  list(): RegistryRef[];
+  list(): readonly RegistryRef[];
   onChange(listener: (event: { type: string; ref: RegistryRef }) => void): () => void;
 }
 export interface TaskSourceOptions {

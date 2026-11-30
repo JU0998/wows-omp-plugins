@@ -33,7 +33,13 @@ export default function omoToolkit(pi: ExtensionAPI): void {
     try {
       const main = AgentRegistry.global()
         .list()
-        .find((candidate) => candidate.kind === "main" && candidate.session?.sessionManager === ctx.sessionManager);
+        .find(
+          (candidate) =>
+            candidate.kind === "main" &&
+            candidate.session &&
+            isLocalAgentSession(candidate.session) &&
+            candidate.session.sessionManager === ctx.sessionManager,
+        );
       if (main?.session && isLocalAgentSession(main.session)) registerToolkitModelRoles(main.session.settings);
     } catch (error) {
       pi.logger.warn("omo-toolkit could not register its model roles", { error: error instanceof Error ? error.message : String(error) });

@@ -142,7 +142,10 @@ export default function findConsole(pi: ExtensionAPI): void {
           const usage = trackJudgmentUsage(onUsage);
           const session = AgentRegistry.global()
             .list()
-            .find((candidate) => candidate.session?.sessionManager === ctx.sessionManager)?.session;
+            .find(
+              (candidate) =>
+                candidate.session && isLocalAgentSession(candidate.session) && candidate.session.sessionManager === ctx.sessionManager,
+            )?.session;
           const costGate = session && isLocalAgentSession(session) ? session.costGate : undefined;
           const accounting = accountCache(args.noCache ? undefined : sharedJudgmentCache(), args.noCache);
           const chain = resolveJudge({

@@ -91,7 +91,7 @@ export default function adr(pi: ExtensionAPI): void {
       let toolNames: Set<string> | undefined;
       if (event.toolName === "bash") {
         const session = AgentRegistry.global().get(ctx.agent.id)?.session;
-        if (session && session.sessionManager === ctx.sessionManager && isLocalAgentSession(session)) {
+        if (session && isLocalAgentSession(session) && session.sessionManager === ctx.sessionManager) {
           toolNames = new Set(session.getMountedToolCommandNames());
         } else {
           const settings = findScopedSettings(ctx.cwd);

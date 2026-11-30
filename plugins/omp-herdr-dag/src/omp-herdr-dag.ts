@@ -446,7 +446,10 @@ class DagExtension {
     this.#ctx = ctx;
     const live = AgentRegistry.global()
       .list()
-      .find((ref) => ref.kind === "main" && ref.session?.sessionManager === ctx.sessionManager)?.session;
+      .find(
+        (ref) =>
+          ref.kind === "main" && ref.session && isLocalAgentSession(ref.session) && ref.session.sessionManager === ctx.sessionManager,
+      )?.session;
     this.#plan.beforeAgentStart(prompt, live && isLocalAgentSession(live) ? live.getPlanReferencePath() : undefined, handoffAt);
     this.#publish();
     await this.#evaluate();

@@ -468,7 +468,13 @@ export default function prometheus(pi: ExtensionAPI): void {
     try {
       const session = AgentRegistry.global()
         .list()
-        .find((candidate) => candidate.kind === "main" && candidate.session?.sessionManager === ctx.sessionManager)?.session;
+        .find(
+          (candidate) =>
+            candidate.kind === "main" &&
+            candidate.session &&
+            isLocalAgentSession(candidate.session) &&
+            candidate.session.sessionManager === ctx.sessionManager,
+        )?.session;
       return session && isLocalAgentSession(session) ? session : undefined;
     } catch (error) {
       pi.logger.warn("prometheus could not resolve the main session", { error: errorMessage(error) });
@@ -918,7 +924,13 @@ export default function prometheus(pi: ExtensionAPI): void {
   const observeFinalJobs = (ctx: ExtensionContext): void => {
     const parent = AgentRegistry.global()
       .list()
-      .find((candidate) => candidate.kind === "main" && candidate.session?.sessionManager === ctx.sessionManager);
+      .find(
+        (candidate) =>
+          candidate.kind === "main" &&
+          candidate.session &&
+          isLocalAgentSession(candidate.session) &&
+          candidate.session.sessionManager === ctx.sessionManager,
+      );
     if (parent?.session && isLocalAgentSession(parent.session))
       observeNativeJobs(ctx.sessionManager.getSessionId(), parent.session, parent.id);
     void settleDetached();
@@ -2887,7 +2899,13 @@ export default function prometheus(pi: ExtensionAPI): void {
               throw new Error(`${item.id} implementation is already recorded; bind its verifier with atlas_ledger verify first`);
             const parent = AgentRegistry.global()
               .list()
-              .find((candidate) => candidate.kind === "main" && candidate.session?.sessionManager === ctx.sessionManager);
+              .find(
+                (candidate) =>
+                  candidate.kind === "main" &&
+                  candidate.session &&
+                  isLocalAgentSession(candidate.session) &&
+                  candidate.session.sessionManager === ctx.sessionManager,
+              );
             if (!parent) throw new Error("Registered parent identity is unavailable");
             observeFinalJobs(ctx);
             const captureOptions = {

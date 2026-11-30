@@ -39,7 +39,7 @@ export const nativeStageSizeJudge: StageSizeJudge = async (ctx, state, signal) =
   if (!settings) return "unavailable";
   const session = AgentRegistry.global()
     .list()
-    .find((ref) => ref.session?.sessionManager === ctx.sessionManager)?.session;
+    .find((ref) => ref.session && isLocalAgentSession(ref.session) && ref.session.sessionManager === ctx.sessionManager)?.session;
   const judge = resolveJudge({
     settings,
     registry: ctx.modelRegistry,
