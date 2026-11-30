@@ -8,6 +8,7 @@ import { AuthStorage, createAssistantMessageEventStream } from "@oh-my-pi/pi-ai"
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { AgentSession, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { createAgentSession, initTheme, SessionManager } from "@oh-my-pi/pi-coding-agent";
+import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
@@ -94,7 +95,7 @@ type Tool = {
   ) => Promise<ToolResult>;
 };
 
-function harness(seed: unknown, uiChoice?: string | null, select?: () => Promise<string | undefined>) {
+function harness(seed: unknown, uiChoice?: string | null, select?: () => Promise<string | undefined>, asyncJobManager?: AsyncJobManager) {
   const id = `audit-outcomes-${++serial}`;
   const branch: Array<{ type: "custom"; customType: string; data: unknown }> =
     seed === undefined ? [] : [{ type: "custom", customType: ENTRY, data: structuredClone(seed) }];
@@ -107,6 +108,7 @@ function harness(seed: unknown, uiChoice?: string | null, select?: () => Promise
   const session = {
     sessionManager,
     settings: {},
+    asyncJobManager,
     getGoalModeState: () => (goalHeld ? goalMode : undefined),
     getPlanModeState: () => undefined,
     getVibeModeState: () => undefined,
@@ -157,6 +159,7 @@ function harness(seed: unknown, uiChoice?: string | null, select?: () => Promise
     logger: { warn: () => {} },
   } as unknown as ExtensionAPI;
   const ctx = {
+    agent: { id },
     cwd: process.cwd(),
     sessionManager,
     hasUI: uiChoice !== null,
@@ -170,11 +173,7 @@ function harness(seed: unknown, uiChoice?: string | null, select?: () => Promise
   auditGoal(pi);
   if (!tool) throw new Error("audit_round was not registered");
   const registeredTool: Tool = tool;
-  const hook = (name: string, event: unknown) => {
-    const handler = hooks.get(name);
-    if (!handler) throw new Error(`Hook ${name} was not registered`);
-    return handler(event, ctx);
-  };
+  const hook = (name: string, event: unknown) => hooks.get(name)?.(event, ctx);
   const call = async (params: Record<string, unknown>) => {
     const validated = registeredTool.parameters.parse(params);
     return await registeredTool.execute(`call-${++serial}`, validated, undefined, undefined, ctx);
@@ -207,6 +206,22 @@ function harness(seed: unknown, uiChoice?: string | null, select?: () => Promise
       failNextPersist = true;
     },
   };
+}
+
+function registerTaskJob(jobs: AsyncJobManager, ownerId: string, displayName: string, agent: string, result: Promise<string>) {
+  const childId = `${ownerId}-${displayName}`;
+  AgentRegistry.global().register({
+    id: childId,
+    displayName,
+    kind: "sub",
+    parentId: ownerId,
+    session: null,
+    status: "parked",
+    history: { agent },
+  });
+  registrations.push(childId);
+  const jobId = jobs.register("task", childId, () => result, { id: `job-${childId}`, agentId: childId, ownerId });
+  return { childId, jobId };
 }
 
 describe("registered audit_round and goal hooks", () => {
@@ -351,6 +366,67 @@ describe("registered audit_round and goal hooks", () => {
     expect(await runtime.hook("tool_call", { toolName: "goal", toolCallId: "unsaved", input: { op: "complete" } })).toMatchObject({
       block: true,
     });
+  });
+
+  test("a revived audit child holds its lane after restart until its job settles", async () => {
+    const jobs = new AsyncJobManager({});
+    const runtime = harness(initial({ laneLimit: 1 }), null, undefined, jobs);
+    const revived = Promise.withResolvers<string>();
+    const unrelated = Promise.withResolvers<string>();
+    const ownerId = runtime.sessionId;
+    const otherOwnerId = `${ownerId}-other`;
+    jobs.registerDeliverySink(ownerId, () => {});
+    jobs.registerDeliverySink(otherOwnerId, () => {});
+    const dispatch = (toolCallId: string) => runtime.hook("tool_call", { toolName: "task", toolCallId, input: { agent: "audit-fixer" } });
+
+    try {
+      await runtime.hook("session_start", {});
+      expect(await dispatch("interrupted")).toBeUndefined();
+      await runtime.hook("session_shutdown", {});
+      await runtime.hook("session_start", {});
+      const { jobId } = registerTaskJob(jobs, ownerId, "Checkout", "audit-auditor", revived.promise);
+      registerTaskJob(jobs, ownerId, "audit-fixer", "scout", unrelated.promise);
+      registerTaskJob(jobs, otherOwnerId, "OtherAudit", "audit-fixer", unrelated.promise);
+      expect(await dispatch("during-revival")).toMatchObject({ block: true });
+
+      revived.resolve("Audit complete");
+      await jobs.getJob(jobId)?.promise;
+      expect(await dispatch("after-revival")).toBeUndefined();
+    } finally {
+      revived.resolve("Audit complete");
+      unrelated.resolve("Inspection complete");
+      await jobs.waitForAll();
+      await jobs.dispose();
+      await runtime.hook("session_shutdown", {});
+    }
+  });
+
+  test("a reserved audit child with a job uses one lane before and after the task returns", async () => {
+    const jobs = new AsyncJobManager({});
+    const runtime = harness(initial({ laneLimit: 2 }), null, undefined, jobs);
+    const running = Promise.withResolvers<string>();
+    jobs.registerDeliverySink(runtime.sessionId, () => {});
+    const dispatch = (toolCallId: string) => runtime.hook("tool_call", { toolName: "task", toolCallId, input: { agent: "audit-auditor" } });
+
+    try {
+      await runtime.hook("session_start", {});
+      expect(await dispatch("original")).toBeUndefined();
+      const { childId } = registerTaskJob(jobs, runtime.sessionId, "Checkout", "audit-auditor", running.promise);
+      await runtime.hook("tool_execution_update", {
+        toolName: "task",
+        toolCallId: "original",
+        partialResult: { details: { results: [], progress: [{ index: 0, id: childId, agent: "audit-auditor" }] } },
+      });
+      expect(await dispatch("available-lane")).toBeUndefined();
+
+      await runtime.hook("tool_result", { toolName: "task", toolCallId: "original" });
+      expect(await dispatch("over-limit")).toMatchObject({ block: true });
+    } finally {
+      running.resolve("Audit complete");
+      await jobs.waitForAll();
+      await jobs.dispose();
+      await runtime.hook("session_shutdown", {});
+    }
   });
 
   test("resume rejects malformed latest entry and reserved agent constraints remain intact", async () => {

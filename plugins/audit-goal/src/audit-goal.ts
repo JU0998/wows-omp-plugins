@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import type { AgentSession, ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { AgentSession, ExtensionAPI, ExtensionCommandContext, ExtensionContext, TaskToolDetails } from "@oh-my-pi/pi-coding-agent";
 import { getPluginSettings } from "@oh-my-pi/pi-coding-agent/extensibility/plugins";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
@@ -130,12 +130,14 @@ function textResult(text: string, isError = false, details: object = {}) {
   return { content: [{ type: "text" as const, text }], details, ...(isError ? { isError: true } : {}) };
 }
 
+type LaneReservation = { count: number; childIds?: Set<string> };
+
 export default function auditGoal(pi: ExtensionAPI): void {
   const states = new Map<string, AuditState>();
   /** A malformed latest entry must not fall back to an older, apparently successful ledger. */
   const invalidStates = new Set<string>();
   /** In-flight audit subagents per session, keyed by the dispatching task tool call. */
-  const inflight = new Map<string, Map<string, number>>();
+  const inflight = new Map<string, Map<string, LaneReservation>>();
   /** Sidecar files written by this process; a later null must replace them even before the first write lands. */
   const publishedFiles = new Set<string>();
   let publishWarned = false;
@@ -687,6 +689,28 @@ export default function auditGoal(pi: ExtensionAPI): void {
     },
   });
 
+  const runningAuditLanes = (ctx: ExtensionContext, session: AgentSession): number => {
+    const jobs = session.asyncJobManager?.getRunningJobs({ ownerId: ctx.agent.id });
+    const counted = jobs?.length ? new Set<string>() : undefined;
+    let running = 0;
+    for (const reservation of inflight.get(ctx.sessionManager.getSessionId())?.values() ?? []) {
+      running += reservation.count;
+      if (counted && reservation.childIds) {
+        for (const childId of reservation.childIds) counted.add(childId);
+      }
+    }
+    if (!jobs || !counted) return running;
+
+    const registry = AgentRegistry.global();
+    for (const job of jobs) {
+      if (job.type !== "task" || job.agentId === undefined || counted.has(job.agentId)) continue;
+      if (!isAuditAgent(registry.get(job.agentId)?.history?.agent)) continue;
+      counted.add(job.agentId);
+      running++;
+    }
+    return running;
+  };
+
   const dispatchRefusal = (ctx: ExtensionContext, requested: number): string | undefined => {
     const live = liveAudit(ctx);
     if (!live) {
@@ -700,8 +724,9 @@ export default function auditGoal(pi: ExtensionAPI): void {
     if (live.state.capPending)
       return `The audit round limit is exhausted. Call ${ROUND_TOOL}({op:"extend"}) before dispatching more audit work.`;
     const limit = live.state.laneLimit;
-    const running = [...(inflight.get(ctx.sessionManager.getSessionId())?.values() ?? [])].reduce((sum, count) => sum + count, 0);
-    if (limit !== null && running + requested > limit) {
+    if (limit === null) return undefined;
+    const running = runningAuditLanes(ctx, live.session);
+    if (running + requested > limit) {
       return `Lane limit: at most ${limit} audit/fix subagents may run at once (${running} running, ${requested} requested). Split the batch.`;
     }
     return undefined;
@@ -733,10 +758,25 @@ export default function auditGoal(pi: ExtensionAPI): void {
     const reason = dispatchRefusal(ctx, requested);
     if (reason) return { block: true, reason };
     const sessionId = ctx.sessionManager.getSessionId();
-    const calls = inflight.get(sessionId) ?? new Map<string, number>();
-    calls.set(event.toolCallId, requested);
+    const calls = inflight.get(sessionId) ?? new Map<string, LaneReservation>();
+    calls.set(event.toolCallId, { count: requested });
     inflight.set(sessionId, calls);
     return undefined;
+  });
+
+  pi.on("tool_execution_update", (event, ctx) => {
+    if (event.toolName !== "task") return;
+    const reservation = inflight.get(ctx.sessionManager.getSessionId())?.get(event.toolCallId);
+    if (!reservation) return;
+    const result = event.partialResult;
+    if (!result || typeof result !== "object" || !("details" in result)) return;
+    const details = result.details as TaskToolDetails | undefined;
+    if (!Array.isArray(details?.progress)) return;
+    for (const child of details.progress) {
+      if (!isAuditAgent(child.agent)) continue;
+      reservation.childIds ??= new Set();
+      reservation.childIds.add(child.id);
+    }
   });
 
   pi.on("tool_result", (event, ctx) => {
@@ -744,7 +784,7 @@ export default function auditGoal(pi: ExtensionAPI): void {
     return undefined;
   });
 
-  // Audit agents are blocking, so none outlive the turn that dispatched them; this also drops calls another extension blocked.
+  // Drop turn-local reservations, including calls another extension blocked. Background jobs are counted separately.
   pi.on("agent_end", (_event, ctx) => {
     inflight.delete(ctx.sessionManager.getSessionId());
   });

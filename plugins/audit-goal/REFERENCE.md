@@ -8,7 +8,7 @@ English | [简体中文](REFERENCE.zh.md)
 - It enables the `goal` and `audit_round` tools for the loop and disables the ones it enabled once the goal completes or is dropped. It checks again before every turn, so a host that restores an older tool list (RPC goal handling does when a goal ends) cannot bring them back after the audit.
 - The model cannot complete the goal through `goal({op:"complete"})`, including through a nested device call, until `audit_round` has recorded a valid conclusion.
 - `audit-auditor` and `audit-fixer` are dispatched with blocking calls, so the main agent waits for each batch. The plugin refuses them outside a running `/audit`, from subagents, and through `eval` `agent()`.
-- The plugin rejects any `task` call that would exceed the effective lane limit.
+- The plugin rejects any `task` call that would exceed the effective lane limit. Audit jobs that OMP restores after a restart still occupy their lanes until they finish.
 - If the latest ledger entry is malformed, the model can neither complete the goal nor dispatch the reserved agents. The plugin does not fall back to an older snapshot.
 - Results always carry `artifactAccepted: false`.
 - A headless session that hits a finite round limit records a noninteractive stop instead of asking.
