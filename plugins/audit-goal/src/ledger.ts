@@ -384,11 +384,11 @@ export function laneLabel(laneLimit: number | null): string {
 }
 
 export function renderTemplate(template: string, values: Record<string, string>): string {
-  let rendered = template;
-  for (const [key, value] of Object.entries(values)) rendered = rendered.replaceAll(`{{${key}}}`, value);
-  const leftover = /\{\{(\w+)\}\}/.exec(rendered);
-  if (leftover) throw new Error(`prompt asset references unknown placeholder ${leftover[0]}`);
-  return rendered;
+  return template.replace(/\{\{(\w+)\}\}/g, (placeholder, key: string) => {
+    const value = Object.hasOwn(values, key) ? values[key] : undefined;
+    if (value === undefined) throw new Error(`prompt asset references unknown placeholder ${placeholder}`);
+    return value;
+  });
 }
 
 export function isAuditAgent(name: unknown): boolean {

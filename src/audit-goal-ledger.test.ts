@@ -252,6 +252,12 @@ describe("task dispatch inspection", () => {
 });
 
 describe("protocol rendering", () => {
+  test.each(["$& $1 $$ $'", "{{word}} and {{intensity}}"])("inserts the target %s literally", (target) => {
+    expect(renderTemplate("Audit {{target}} at {{intensity}} intensity.", { target, intensity: "strict" })).toBe(
+      `Audit ${target} at strict intensity.`,
+    );
+  });
+
   test("fails on placeholders the extension does not supply", () => {
     expect(renderTemplate("{{a}} and {{a}}", { a: "x" })).toBe("x and x");
     expect(() => renderTemplate("{{a}} {{b}}", { a: "x" })).toThrow("{{b}}");
